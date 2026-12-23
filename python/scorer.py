@@ -10,7 +10,7 @@ from defs import OracleViolationError, ScorerConfig, ScoreResult, Step, Tech
 from tables import BIT, cell_name
 from techniques.tier1 import tier1_detectors
 from techniques.tier2 import TIER2_DETECTORS
-from techniques.tier3 import TIER3_DETECTORS
+from techniques.tier3 import tier3_detectors
 from techniques.tier4 import TIER4_DETECTORS, build_aux_views
 
 logger = logging.getLogger(__name__)
@@ -128,6 +128,7 @@ def score_puzzle(
             )
 
     t1_dets = tier1_detectors(cfg)
+    t3_dets = tier3_detectors(cfg)
     stalls = [0, 0, 0, 0, 0, 0]
     base_tier = 1
     mask = 0
@@ -152,7 +153,7 @@ def score_puzzle(
                     break
 
         if step is None:
-            for det in TIER3_DETECTORS:
+            for det in t3_dets:
                 step = det(board)
                 if step is not None:
                     break

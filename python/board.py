@@ -160,6 +160,83 @@ def _assign_and_propagate(
     return True, empty_cells
 
 
+def _propagate_singles(
+    values: list[int], cands: list[int], empty_cells: int
+) -> tuple[bool, int]:
+    """Propagate both naked singles and hidden singles to a fixpoint."""
+    changed = True
+    while changed and empty_cells > 0:
+        changed = False
+
+        # Naked singles pass
+        for i in range(N):
+            if values[i] == 0:
+                m = cands[i]
+                if m == 0:
+                    return False, empty_cells
+                if POPCOUNT[m] == 1:
+                    d = LSB_DIGIT[m]
+                    values[i] = d
+                    empty_cells -= 1
+                    inv = ALL ^ m
+                    for p in PEERS[i]:
+                        pm = cands[p]
+                        if pm & m:
+                            pm &= inv
+                            cands[p] = pm
+                            if values[p] == 0 and pm == 0:
+                                return False, empty_cells
+                    changed = True
+
+        if empty_cells == 0:
+            return True, 0
+
+        # Hidden singles pass (bit-parallel per unit)
+        for u in range(27):
+            unit = UNITS[u]
+            placed = 0
+            at_least_one = 0
+            at_least_two = 0
+            for c in unit:
+                v = values[c]
+                if v != 0:
+                    placed |= BIT[v]
+                else:
+                    m = cands[c]
+                    if m == 0:
+                        return False, empty_cells
+                    at_least_two |= at_least_one & m
+                    at_least_one |= m
+            missing = ALL ^ placed
+            if (at_least_one & missing) != missing:
+                return False, empty_cells
+            singles = missing & (ALL ^ at_least_two)
+            if singles:
+                for d in DIGITS_OF[singles]:
+                    bit = BIT[d]
+                    target = -1
+                    for c in unit:
+                        if values[c] == 0 and (cands[c] & bit):
+                            target = c
+                            break
+                    if target == -1:
+                        return False, empty_cells
+                    values[target] = d
+                    cands[target] = bit
+                    empty_cells -= 1
+                    inv = ALL ^ bit
+                    for p in PEERS[target]:
+                        pm = cands[p]
+                        if pm & bit:
+                            pm &= inv
+                            cands[p] = pm
+                            if values[p] == 0 and pm == 0:
+                                return False, empty_cells
+                    changed = True
+
+    return True, empty_cells
+
+
 def _search(
     values: list[int],
     cands: list[int],
@@ -167,7 +244,10 @@ def _search(
     limit: int,
     solutions: list[list[int]],
 ) -> None:
-    """MRV backtracking search collecting up to `limit` solutions."""
+    """MRV backtracking search with NS+HS propagation, collecting up to `limit` solutions."""
+    ok, empty_cells = _propagate_singles(values, cands, empty_cells)
+    if not ok:
+        return
     if empty_cells == 0:
         solutions.append(values.copy())
         return

@@ -11,6 +11,7 @@ from sdkb_io import iter_records
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 MIXED_SHARD = DATA_DIR / "phase2_bank_002.sdkb"
+ROYLE17_SHARD = DATA_DIR / "royle17_puzzle_dedup.sdkb"
 
 
 @pytest.mark.slow
@@ -40,3 +41,46 @@ def test_oracle_fuzz_500_mixed() -> None:
     assert mode_b_total > 0
     # Soft sanity check: Mode B puzzles should predominantly be Tier 1 or Tier 2
     assert mode_b_le2 / mode_b_total >= 0.85
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    not (MIXED_SHARD.is_file() and ROYLE17_SHARD.is_file()),
+    reason="Real Mode A / Royle 17 .sdkb shards not present in ../data",
+)
+def test_phase2_oracle_fuzz_2000_and_tier3_coverage() -> None:
+    mode_a_records = [
+        r for r in iter_records(MIXED_SHARD) if r.is_minimal == 1 and 22 <= r.clues <= 29
+    ]
+    royle_records = list(iter_records(ROYLE17_SHARD))
+
+    rng = random.Random(1)
+    sample = rng.sample(mode_a_records, min(1000, len(mode_a_records))) + rng.sample(
+        royle_records, min(1000, len(royle_records))
+    )
+    assert len(sample) == 2000
+
+    cfg = ScorerConfig(debug_verify_with_oracle=True)
+    combined_mask = 0
+    for rec in sample:
+        res = score_puzzle(rec.cells, config=cfg)
+        assert not res.invalid
+        assert 1 <= res.base_tier <= 5
+        assert 1 <= res.final_tier <= 5
+        assert res.elim_steps == sum(res.stalls[2:5])
+        assert res.total_steps == res.fill_steps + res.elim_steps
+        combined_mask |= res.technique_mask
+
+    # Verify all non-quad Tier 3 bits (9, 12..19) are exercised in the 2,000-puzzle sample.
+    # Quads are mathematically rare after lower subsets: NAKED_QUAD (10) is verified explicitly
+    # on a real Mode A puzzle below, and HIDDEN_QUAD (11) requires a 9-empty-cell unit to avoid
+    # being shadowed by a complementary Naked Single/Pair/Triple/Quad (covered in unit tests).
+    expected_bits = (9, 12, 13, 14, 15, 16, 17, 18, 19)
+    missing_bits = [b for b in expected_bits if not (combined_mask & (1 << b))]
+    assert missing_bits == [], f"Tier 3 bits not exercised in 2,000 puzzles: {missing_bits}"
+
+    # Verify real NAKED_QUAD (bit 10) reachability on phase2_bank_002.sdkb record #436
+    rec_436 = next(r for r in iter_records(MIXED_SHARD) if r.index == 436)
+    res_436 = score_puzzle(rec_436.cells, config=cfg)
+    assert res_436.technique_mask & (1 << 10)
+    assert res_436.stalls[3] >= 1

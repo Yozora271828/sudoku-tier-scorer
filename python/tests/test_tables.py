@@ -21,6 +21,7 @@ from tables import (
     ROW,
     ROWS,
     UNITS,
+    UR_RECTS,
     cell_name,
 )
 
@@ -89,3 +90,18 @@ def test_bitmask_tables() -> None:
     assert LSB_DIGIT[BIT[5] | BIT[9]] == 5
     assert cell_name(0) == "r1c1"
     assert cell_name(80) == "r9c9"
+
+
+def test_ur_rects_invariants() -> None:
+    assert len(UR_RECTS) == 486
+    # Strictly canonical lexicographic order
+    assert list(UR_RECTS) == sorted(UR_RECTS)
+    assert len(set(UR_RECTS)) == 486
+    for q0, q1, q2, q3 in UR_RECTS:
+        assert q0 < q1 < q2 < q3
+        assert ROW[q0] == ROW[q1] and ROW[q2] == ROW[q3]
+        assert COL[q0] == COL[q2] and COL[q1] == COL[q3]
+        boxes = {BOX[q0], BOX[q1], BOX[q2], BOX[q3]}
+        assert len(boxes) == 2
+        # Two cells in each box
+        assert sum(1 for q in (q0, q1, q2, q3) if BOX[q] == BOX[q0]) == 2

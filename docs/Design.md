@@ -1,6 +1,6 @@
 # Sudoku Tier-Based Difficulty Scorer — Technical Design & Implementation Plan
 
-> **Document Version:** 1.0  
+> **Document Version:** 1.1  
 > **Workflow:** Python Prototype & Validation → C++20 Production Port → Google Colab Batch Execution  
 > **Target Protocol:** `.sdkb` v1 (60-byte `PuzzleRecord`, read-only bytes `0..50`, writable scorer payload bytes `51..59`)
 
@@ -134,7 +134,8 @@ To prevent tier inversion (e.g., a puzzle with many Tier 2 pairs jumping straigh
 Bit indices (`0..31`) are the **frozen binary storage contract** for `technique_mask`. Execution order within each tier is governed by an explicit per-tier **`SCAN_ORDER` parity contract** (matched identically by Python and C++20):
 - **Tier 1:** `FULL_HOUSE → NAKED_SINGLE → HIDDEN_SINGLE` (or `HIDDEN_SINGLE → NAKED_SINGLE` when `hidden_single_first = true`).
 - **Tier 2:** `POINTING_PAIR_TRIPLE → BOX_LINE_REDUCTION → NAKED_PAIR → HIDDEN_PAIR → NAKED_TRIPLE → HIDDEN_TRIPLE`.
-- **Tier 3 & Tier 4:** Explicit `SCAN_ORDER` finalized in Phases 2–3 while bit assignments remain frozen.
+- **Tier 3:** `X_WING (13) → SKYSCRAPER (12) → TWO_STRING_KITE (14) → EMPTY_RECTANGLE (15) → XY_WING (17) → W_WING (16) → XYZ_WING (19) → SWORDFISH (18) → UNIQUE_RECTANGLE (9: Type 1 → Type 2 → Type 4) → NAKED_QUAD (10) → HIDDEN_QUAD (11)` *(human cognitive order; `UNIQUE_RECTANGLE` omitted when `allow_uniqueness = false`; optional bits `20..21` deferred post-MVP).*
+- **Tier 4:** Explicit `SCAN_ORDER` finalized in Phase 3 while bit assignments remain frozen.
 
 | Tier | Bit | Technique Enum | Scan Order & Detection Notes | MVP Status |
 | :--- | :---: | :--- | :--- | :--- |

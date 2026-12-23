@@ -148,3 +148,10 @@ def test_invalid_puzzle_normal_vs_oracle() -> None:
     empty = [0] * 81
     with pytest.raises(InvalidPuzzleError):
         score_puzzle(empty, ScorerConfig(debug_verify_with_oracle=True))
+
+
+def test_allow_uniqueness_flag_disables_ur() -> None:
+    from techniques.tier3 import find_unique_rectangle, tier3_detectors
+
+    assert find_unique_rectangle in tier3_detectors(ScorerConfig(allow_uniqueness=True))
+    assert find_unique_rectangle not in tier3_detectors(ScorerConfig(allow_uniqueness=False))

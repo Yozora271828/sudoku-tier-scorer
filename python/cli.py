@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 from board import solve_unique
-from defs import ScorerConfig, ScoreResult
+from defs import ScorerConfig, ScoreResult, Tech
 from scorer import score_puzzle
 from sdkb_io import (
     HEADER_SIZE,
@@ -179,6 +179,7 @@ def cmd_score(args: argparse.Namespace) -> int:
         return 2
 
     cfg = ScorerConfig(
+        allow_uniqueness=not args.no_uniqueness,
         hidden_single_first=args.hidden_single_first,
         debug_verify_with_oracle=args.verify_oracle,
         record_trace=args.trace,
@@ -205,6 +206,7 @@ def cmd_score(args: argparse.Namespace) -> int:
     base_hist: Counter[int] = Counter()
     final_hist: Counter[int] = Counter()
     mode_final_hist: dict[str, Counter[int]] = {}
+    tech_hits: Counter[Tech] = Counter()
     updates: dict[int, Payload] = {}
     csv_rows: list[list[object]] = []
     invalid_count = 0
@@ -220,6 +222,9 @@ def cmd_score(args: argparse.Namespace) -> int:
             invalid_count += 1
         base_hist[res.base_tier] += 1
         final_hist[res.final_tier] += 1
+        for tech in Tech:
+            if res.technique_mask & (1 << int(tech)):
+                tech_hits[tech] += 1
         mode_label = classify_source_mode(clues, is_minimal) if is_sdkb else "txt"
         mode_final_hist.setdefault(mode_label, Counter())[res.final_tier] += 1
         updates[idx] = res.payload()
@@ -289,6 +294,13 @@ def cmd_score(args: argparse.Namespace) -> int:
             f"dist={dict(sorted(hist.items()))}"
         )
 
+    if args.tech_stats:
+        print("Technique hits (puzzles triggering bit):")
+        for tech in sorted(Tech, key=int):
+            cnt = tech_hits[tech]
+            if cnt > 0 or (9 <= int(tech) <= 19):
+                print(f"  bit {int(tech):2d} {tech.name:<22}: {cnt:,}")
+
     if args.csv_out:
         print(f"CSV written  : {args.csv_out}")
     if args.out:
@@ -343,6 +355,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--hidden-single-first",
         action="store_true",
         help="Scan Hidden Single before Naked Single in Tier 1",
+    )
+    p_score.add_argument(
+        "--no-uniqueness",
+        action="store_true",
+        help="Disable Unique Rectangle detectors (sets allow_uniqueness=False)",
+    )
+    p_score.add_argument(
+        "--tech-stats",
+        action="store_true",
+        help="Print per-technique bit hit counts across scored puzzles",
     )
     p_score.add_argument(
         "--trace",

@@ -89,6 +89,20 @@ LSB_DIGIT: tuple[int, ...] = tuple(
 )
 
 
+# 486 valid 2-box Unique Rectangle cell quadruples in canonical lexicographic order
+# (top-left, top-right, bottom-left, bottom-right)
+UR_RECTS: tuple[tuple[int, int, int, int], ...] = tuple(
+    sorted(
+        (r1 * 9 + c1, r1 * 9 + c2, r2 * 9 + c1, r2 * 9 + c2)
+        for r1 in range(9)
+        for r2 in range(r1 + 1, 9)
+        for c1 in range(9)
+        for c2 in range(c1 + 1, 9)
+        if (r1 // 3 == r2 // 3) != (c1 // 3 == c2 // 3)
+    )
+)
+
+
 def cell_name(cell: int) -> str:
     """Return 1-indexed human-readable cell coordinate (e.g. 'r1c1')."""
     return f"r{ROW[cell] + 1}c{COL[cell] + 1}"
@@ -107,6 +121,10 @@ def _verify_tables() -> None:
         memberships = sum(1 for u in range(27) if i in UNITS[u])
         assert memberships == 3
     assert len(BOX_LINE_INTERSECTIONS) == 54
+    assert len(UR_RECTS) == 486
+    for q0, q1, q2, q3 in UR_RECTS:
+        assert q0 < q1 < q2 < q3
+        assert len({BOX[q0], BOX[q1], BOX[q2], BOX[q3]}) == 2
 
 
 _verify_tables()
