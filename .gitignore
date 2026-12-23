@@ -1,13 +1,16 @@
-# Local data and outputs
+# Local datasets & outputs
 data/
 out/
-*.tmp
 
-# Python
+# Python artifacts
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
 .pytest_cache/
 .venv/
+venv/
 
-# C++ (later phases)
-cpp/build/
+# Temp & editor files
+*.tmp
+.vscode/
+.DS_Store

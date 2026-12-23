@@ -1,7 +1,6 @@
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-addopts = "-m 'not slow'"
 markers = [
-    "slow: needs real .sdkb shards under ../data (skipped if absent); run with -m slow",
+    "slow: requires real .sdkb shards under ../data (skipped if absent)",
 ]

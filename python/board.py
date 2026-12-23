@@ -1,201 +1,245 @@
-"""Bitmask candidate board and backtracking solution oracle."""
+"""Bitmask Sudoku board and fast MRV backtracking solution oracle."""
 
 from __future__ import annotations
 
-from typing import Sequence
+from collections.abc import Sequence
 
-from tables import ALL, DIGITS_OF, N, PEERS, POPCOUNT, UNITS, bit
-
-
-class InvalidPuzzle(ValueError):
-    """Raised for malformed grids or conflicting givens."""
+from tables import ALL, BIT, DIGITS_OF, LSB_DIGIT, N, PEERS, POPCOUNT, UNITS
 
 
-def _check_grid(grid: Sequence[int]) -> None:
-    if len(grid) != N:
-        raise InvalidPuzzle(f"grid must have 81 cells, got {len(grid)}")
-    for v in grid:
-        if not (0 <= v <= 9):
-            raise InvalidPuzzle(f"cell value out of range: {v}")
+class InvalidPuzzleError(ValueError):
+    """Raised when a Sudoku grid has out-of-range digits or conflicting clues."""
 
 
 class Board:
-    """81-cell board with 9-bit candidate masks (bit d-1 = digit d possible).
-
-    For a filled cell, ``cands[cell] == bit(values[cell])``.
-    """
+    """81-cell Sudoku board with 9-bit candidate bitmasks."""
 
     __slots__ = ("values", "cands", "empty_cells")
 
-    def __init__(self) -> None:
-        self.values: list[int] = [0] * N
-        self.cands: list[int] = [ALL] * N
-        self.empty_cells: int = N
+    def __init__(self, values: list[int], cands: list[int], empty_cells: int) -> None:
+        self.values = values
+        self.cands = cands
+        self.empty_cells = empty_cells
 
-    # ------------------------------------------------------------------ build
     @classmethod
-    def from_grid(cls, grid: Sequence[int]) -> "Board":
-        """Build a board from 81 givens (0 = empty). Raises InvalidPuzzle on conflict."""
-        _check_grid(grid)
-        b = cls()
-        for cell, v in enumerate(grid):
+    def empty(cls) -> Board:
+        return cls([0] * N, [ALL] * N, N)
+
+    @classmethod
+    def from_grid(cls, grid: Sequence[int]) -> Board:
+        if len(grid) != N:
+            raise InvalidPuzzleError(f"Expected 81 cells, got {len(grid)}")
+        board = cls.empty()
+        for i, v in enumerate(grid):
+            if not isinstance(v, int) or not (0 <= v <= 9):
+                raise InvalidPuzzleError(f"Invalid digit {v!r} at cell {i}")
+            if v != 0:
+                if not board.place(i, v):
+                    raise InvalidPuzzleError(
+                        f"Conflicting or unsatisfiable clue {v} at cell {i}"
+                    )
+        return board
+
+    @classmethod
+    def from_candidates(
+        cls, values: Sequence[int], cands: Sequence[int]
+    ) -> Board:
+        """Construct a board directly from explicit values and candidate masks (for tests)."""
+        if len(values) != N or len(cands) != N:
+            raise InvalidPuzzleError("values and cands must both have length 81")
+        vals = list(values)
+        cms = list(cands)
+        empty = 0
+        for i in range(N):
+            v = vals[i]
+            m = cms[i]
+            if not (0 <= v <= 9):
+                raise InvalidPuzzleError(f"Invalid value {v} at cell {i}")
+            if not (0 <= m <= ALL):
+                raise InvalidPuzzleError(f"Invalid candidate mask {m:#x} at cell {i}")
             if v == 0:
-                continue
-            if not b.cands[cell] & bit(v):
-                raise InvalidPuzzle(f"conflicting given {v} at cell {cell}")
-            b.place(cell, v)
-        if b.has_contradiction():
-            raise InvalidPuzzle("givens leave an empty cell with no candidates")
-        return b
+                empty += 1
+        return cls(vals, cms, empty)
 
-    @classmethod
-    def from_candidates(cls, values: Sequence[int], cands: Sequence[int]) -> "Board":
-        """Build an arbitrary (crafted) state. No consistency checks beyond shape."""
-        _check_grid(values)
-        if len(cands) != N:
-            raise InvalidPuzzle("cands must have 81 entries")
-        b = cls()
-        b.values = list(values)
-        b.cands = [bit(v) if v else (c & ALL) for v, c in zip(values, cands)]
-        b.empty_cells = sum(1 for v in values if v == 0)
-        return b
+    def copy(self) -> Board:
+        return Board(self.values.copy(), self.cands.copy(), self.empty_cells)
 
-    @classmethod
-    def from_pencilmarks(cls, text: str) -> "Board":
-        """Build a state from 81 whitespace-separated tokens.
+    def grid(self) -> list[int]:
+        return self.values.copy()
 
-        A token is either a placed digit written as ``=d`` or the candidate digits
-        of an empty cell (e.g. ``1279``). Handy for crafted unit tests.
+    def place(self, cell: int, digit: int) -> bool:
+        """Place digit in cell and clear it from all 20 peers (no cascading).
+
+        Returns False if the cell already holds another digit, digit is not a
+        candidate for cell, or any affected empty peer loses all candidates.
         """
-        toks = text.split()
-        if len(toks) != N:
-            raise InvalidPuzzle(f"expected 81 tokens, got {len(toks)}")
-        values, cands = [0] * N, [0] * N
-        for i, t in enumerate(toks):
-            if t.startswith("="):
-                values[i] = int(t[1:])
-                cands[i] = bit(values[i])
-            else:
-                m = 0
-                for ch in t:
-                    m |= bit(int(ch))
-                cands[i] = m
-        return cls.from_candidates(values, cands)
+        bit = BIT[digit]
+        cur = self.values[cell]
+        if cur != 0:
+            return cur == digit
+        if (self.cands[cell] & bit) == 0:
+            return False
 
-    def copy(self) -> "Board":
-        b = Board.__new__(Board)
-        b.values = self.values[:]
-        b.cands = self.cands[:]
-        b.empty_cells = self.empty_cells
-        return b
-
-    # -------------------------------------------------------------- mutation
-    def place(self, cell: int, digit: int) -> None:
-        """Set ``cell`` to ``digit`` and clear ``digit`` from its 20 peers."""
-        if self.values[cell]:
-            raise ValueError(f"cell {cell} already holds {self.values[cell]}")
-        b = bit(digit)
         self.values[cell] = digit
-        self.cands[cell] = b
+        self.cands[cell] = bit
         self.empty_cells -= 1
-        inv = ~b
+
+        inv = ALL ^ bit
         cands = self.cands
         values = self.values
+        ok = True
         for p in PEERS[cell]:
-            if not values[p]:
-                cands[p] &= inv
+            cands[p] &= inv
+            if values[p] == 0 and cands[p] == 0:
+                ok = False
+        return ok
 
     def eliminate(self, cell: int, digit: int) -> bool:
-        """Remove candidate ``digit`` from empty ``cell``. Returns True if it was present."""
-        b = bit(digit)
-        if self.values[cell] or not self.cands[cell] & b:
-            return False
-        self.cands[cell] &= ~b
-        return True
-
-    # --------------------------------------------------------------- queries
-    def grid(self) -> list[int]:
-        return self.values[:]
+        """Clear digit from cell's candidates. Returns True if it was present."""
+        bit = BIT[digit]
+        if self.cands[cell] & bit:
+            self.cands[cell] &= ALL ^ bit
+            return True
+        return False
 
     def has_contradiction(self) -> bool:
-        """True if any empty cell has no candidates or any unit cannot host a digit."""
-        values, cands = self.values, self.cands
+        values = self.values
+        cands = self.cands
         for i in range(N):
-            if not values[i] and not cands[i]:
+            if values[i] == 0 and cands[i] == 0:
                 return True
+        return False
+
+    def is_valid_solution(self) -> bool:
+        if self.empty_cells != 0:
+            return False
+        values = self.values
         for unit in UNITS:
             seen = 0
             for c in unit:
-                seen |= cands[c]
+                v = values[c]
+                if v < 1 or v > 9:
+                    return False
+                seen |= BIT[v]
             if seen != ALL:
-                return True
-        return False
-
-    def to_string(self, empty: str = ".") -> str:
-        return "".join(str(v) if v else empty for v in self.values)
+                return False
+        return True
 
 
-# ---------------------------------------------------------------- solver
-def _solve(values: list[int], cands: list[int], limit: int, out: list[list[int]]) -> int:
-    """MRV backtracking on copies. Returns number of solutions found (capped at limit)."""
-    # pick empty cell with fewest candidates (lowest index on ties)
-    best, best_n = -1, 10
-    for i in range(N):
-        if not values[i]:
-            n = POPCOUNT[cands[i]]
-            if n < best_n:
-                best, best_n = i, n
-                if n <= 1:
-                    break
-    if best < 0:
-        out.append(values[:])
-        return 1
-    if best_n == 0:
-        return 0
-    found = 0
-    for d in DIGITS_OF[cands[best]]:
-        v2, c2 = values[:], cands[:]
-        b = bit(d)
-        v2[best] = d
-        c2[best] = b
-        ok = True
-        inv = ~b
-        for p in PEERS[best]:
-            if not v2[p]:
-                c2[p] &= inv
-                if not c2[p]:
-                    ok = False
-                    break
-        if not ok:
+def _assign_and_propagate(
+    values: list[int], cands: list[int], empty_cells: int, cell: int, digit: int
+) -> tuple[bool, int]:
+    """Place (cell, digit) and cascade naked singles using a stack."""
+    stack = [(cell, digit)]
+    while stack:
+        c, d = stack.pop()
+        bit = BIT[d]
+        cur = values[c]
+        if cur != 0:
+            if cur != d:
+                return False, empty_cells
             continue
-        found += _solve(v2, c2, limit - found, out)
-        if found >= limit:
-            break
-    return found
+        if (cands[c] & bit) == 0:
+            return False, empty_cells
+
+        values[c] = d
+        cands[c] = bit
+        empty_cells -= 1
+
+        inv = ALL ^ bit
+        for p in PEERS[c]:
+            pm = cands[p]
+            if pm & bit:
+                pm &= inv
+                cands[p] = pm
+                if values[p] == 0:
+                    if pm == 0:
+                        return False, empty_cells
+                    if POPCOUNT[pm] == 1:
+                        stack.append((p, LSB_DIGIT[pm]))
+    return True, empty_cells
+
+
+def _search(
+    values: list[int],
+    cands: list[int],
+    empty_cells: int,
+    limit: int,
+    solutions: list[list[int]],
+) -> None:
+    """MRV backtracking search collecting up to `limit` solutions."""
+    if empty_cells == 0:
+        solutions.append(values.copy())
+        return
+
+    # Select empty cell with minimum remaining candidates (ties: lowest index)
+    best_cell = -1
+    best_cnt = 10
+    for i in range(N):
+        if values[i] == 0:
+            cnt = POPCOUNT[cands[i]]
+            if cnt == 0:
+                return
+            if cnt < best_cnt:
+                best_cnt = cnt
+                best_cell = i
+                if cnt == 2:
+                    break
+
+    mask = cands[best_cell]
+    for d in DIGITS_OF[mask]:
+        v_copy = values.copy()
+        c_copy = cands.copy()
+        ok, next_empty = _assign_and_propagate(
+            v_copy, c_copy, empty_cells, best_cell, d
+        )
+        if ok:
+            _search(v_copy, c_copy, next_empty, limit, solutions)
+            if len(solutions) >= limit:
+                return
+
+
+def _init_solver_state(
+    grid: Sequence[int],
+) -> tuple[list[int], list[int], int] | None:
+    if len(grid) != N:
+        return None
+    values = [0] * N
+    cands = [ALL] * N
+    empty_cells = N
+    for i, v in enumerate(grid):
+        if not isinstance(v, int) or not (0 <= v <= 9):
+            return None
+        if v != 0:
+            ok, empty_cells = _assign_and_propagate(
+                values, cands, empty_cells, i, v
+            )
+            if not ok:
+                return None
+    return values, cands, empty_cells
 
 
 def count_solutions(grid: Sequence[int], limit: int = 2) -> int:
-    """Count solutions up to ``limit``. Conflicting givens -> 0."""
-    try:
-        b = Board.from_grid(grid)
-    except InvalidPuzzle:
+    """Count solutions to `grid`, stopping once `limit` solutions are found."""
+    if limit <= 0:
         return 0
-    return _solve(b.values[:], b.cands[:], limit, [])
+    state = _init_solver_state(grid)
+    if state is None:
+        return 0
+    values, cands, empty_cells = state
+    solutions: list[list[int]] = []
+    _search(values, cands, empty_cells, limit, solutions)
+    return len(solutions)
 
 
 def solve_unique(grid: Sequence[int]) -> list[int] | None:
-    """Return the unique solution, or None if the puzzle has 0 or >= 2 solutions."""
-    try:
-        b = Board.from_grid(grid)
-    except InvalidPuzzle:
+    """Return the unique 81-digit solution if exactly 1 exists, else None."""
+    state = _init_solver_state(grid)
+    if state is None:
         return None
-    out: list[list[int]] = []
-    if _solve(b.values[:], b.cands[:], 2, out) != 1:
-        return None
-    return out[0]
-
-
-def is_valid_solution(grid: Sequence[int]) -> bool:
-    if len(grid) != N or any(not (1 <= v <= 9) for v in grid):
-        return False
-    return all({grid[c] for c in unit} == set(range(1, 10)) for unit in UNITS)
+    values, cands, empty_cells = state
+    solutions: list[list[int]] = []
+    _search(values, cands, empty_cells, 2, solutions)
+    if len(solutions) == 1:
+        return solutions[0]
+    return None

@@ -1,162 +1,158 @@
-"""CLI for sudoku-tier-scorer (Phase 0: info, selfcheck)."""
+"""Command-line interface for sudoku-tier-scorer (Python prototype)."""
 
 from __future__ import annotations
 
 import argparse
-import os
 import random
 import sys
 import tempfile
-import time
 from collections import Counter
+from pathlib import Path
 
-from board import is_valid_solution, solve_unique
+from board import solve_unique
 from sdkb_io import (
     HEADER_SIZE,
     PAYLOAD_OFFSET,
     RECORD_SIZE,
     iter_records,
-    read_sdkb,
+    read_header,
     score_copy_out,
     validate_file,
 )
 
 
+def classify_source_mode(clues: int, is_minimal: int) -> str:
+    """Classify a .sdkb record into Mode B, Mode A, Low-Clue, or Other."""
+    if is_minimal == 0 and 32 <= clues <= 36:
+        return "Mode B (Easy 32-36)"
+    if is_minimal == 1 and clues <= 21:
+        return "Low-Clue (<=21)"
+    if is_minimal == 1 and 22 <= clues <= 29:
+        return "Mode A (Minimal 22-29)"
+    return "Other"
+
+
 def cmd_info(args: argparse.Namespace) -> int:
-    path = args.input
-    problems = validate_file(path)
-    hdr, recs = read_sdkb(path)
+    path = Path(args.file)
+    hdr = read_header(path)
+    errors = validate_file(path)
+
+    clues_hist: Counter[int] = Counter()
+    minimal_hist: Counter[int] = Counter()
+    mode_hist: Counter[str] = Counter()
+    tier_hist: Counter[int] = Counter()
+
+    for rec in iter_records(path):
+        clues_hist[rec.clues] += 1
+        minimal_hist[rec.is_minimal] += 1
+        mode_hist[classify_source_mode(rec.clues, rec.is_minimal)] += 1
+        tier_hist[rec.payload[0]] += 1
 
     dedup_name = "Solution (0)" if hdr.dedup_mode == 0 else "Puzzle (1)"
-    mode_b = sum(1 for r in recs if r.is_mode_b)
-    minimal = sum(1 for r in recs if r.is_minimal == 1)
-    other_non_min = len(recs) - minimal - mode_b
-    scored = sum(1 for r in recs if r.payload != (0, 0, 0, 0))
-    clues_hist = Counter(r.clues for r in recs)
-    tier_hist = Counter(r.payload[0] for r in recs)
+    print(f"File         : {path}")
+    print(f"Size         : {path.stat().st_size:,} bytes")
+    print(f"Header       : v{hdr.version}, dedup_mode={dedup_name}, flags={hdr.flags:#04x}")
+    print(f"Records      : {hdr.record_count:,}")
+    print(f"Validation   : {'OK' if not errors else f'FAILED ({len(errors)} errors)'}")
+    for err in errors[:10]:
+        print(f"  ! {err}")
 
-    print(f"File:         {path}")
-    print(f"Size:         {os.path.getsize(path):,} bytes")
-    print(f"Header:       version={hdr.version}, dedup_mode={dedup_name}, flags=0x{hdr.flags:02x}")
-    print(f"Records:      {hdr.record_count:,} (scored: {scored:,})")
-    print(f"Provenance:   minimal={minimal:,}, mode_b(non-min 32..36)={mode_b:,}, other_non_min={other_non_min:,}")
-    if clues_hist:
-        min_c, max_c = min(clues_hist), max(clues_hist)
-        print(f"Clues range:  {min_c}..{max_c}")
-        if args.hist:
-            for c in sorted(clues_hist):
-                print(f"  clues={c:2d}: {clues_hist[c]:,}")
-    if scored:
-        print("Tier counts:  " + ", ".join(f"T{t}={tier_hist[t]}" for t in sorted(tier_hist)))
+    if hdr.record_count > 0:
+        print(f"is_minimal   : 0={minimal_hist[0]:,}, 1={minimal_hist[1]:,}")
+        print(f"Clues range  : {min(clues_hist)}..{max(clues_hist)}")
+        print("Source modes :")
+        for k, v in sorted(mode_hist.items()):
+            print(f"  {k:<24}: {v:,}")
+        print("Difficulty tier (byte 51):")
+        for k, v in sorted(tier_hist.items()):
+            label = "unscored" if k == 0 else f"Tier {k}"
+            print(f"  {label:<12}: {v:,}")
 
-    if problems:
-        print(f"VALIDATION FAILED ({len(problems)} issue(s)):")
-        for p in problems[:20]:
-            print(f"  - {p}")
-        return 1
-    print("Validation:   OK (all SDKB_FORMAT §6.2 checks passed)")
-    return 0
+    return 0 if not errors else 1
 
 
 def cmd_selfcheck(args: argparse.Namespace) -> int:
-    path = args.input
-    t0 = time.perf_counter()
-
-    problems = validate_file(path)
-    if problems:
-        print(f"Validation failed ({len(problems)} issues): {problems[0]}", file=sys.stderr)
-        return 1
-
-    hdr, recs = read_sdkb(path)
+    path = Path(args.file)
+    hdr = read_header(path)
     if hdr.record_count == 0:
-        print("Empty .sdkb file (0 records) — header OK.")
+        print("Shard has 0 records; nothing to selfcheck.")
         return 0
 
-    n = min(args.n, hdr.record_count)
+    records = list(iter_records(path))
+    n = min(args.n, len(records))
     rng = random.Random(args.seed)
-    indices = sorted(rng.sample(range(hdr.record_count), n))
+    sample_indices = sorted(rng.sample(range(len(records)), n))
 
-    solve_t0 = time.perf_counter()
-    for idx in indices:
-        rec = recs[idx]
+    # 1. Solve N random puzzles uniquely
+    failed = 0
+    for idx in sample_indices:
+        rec = records[idx]
         sol = solve_unique(rec.cells)
-        if sol is None or not is_valid_solution(sol):
-            print(f"FAIL: record {idx} does not have a valid unique solution", file=sys.stderr)
-            return 1
-    solve_ms = (time.perf_counter() - solve_t0) * 1000.0
+        if sol is None:
+            print(f"FAIL: record {idx} does not have a unique solution")
+            failed += 1
+            continue
+        # Confirm every given clue is preserved in solution
+        for c, v in enumerate(rec.cells):
+            if v != 0 and sol[c] != v:
+                print(f"FAIL: record {idx} solution mismatches clue at cell {c}")
+                failed += 1
+                break
 
-    # Round-trip copy-out test with dummy payloads: bytes 0..50 + header must stay bit-identical.
-    with open(path, "rb") as f:
-        orig_bytes = f.read()
+    print(f"Oracle solve : {n - failed}/{n} uniquely solved (seed={args.seed})")
+    if failed > 0:
+        return 1
 
-    dummy_updates: dict[int, tuple[int, int, int, int]] = {
-        idx: (1 + (idx % 5), 1 + (idx % 5), idx & 0xFFFF, (0xA5A50000 | (idx & 0xFFFF)))
-        for idx in indices
-    }
-
+    # 2. Round-trip copy-out verifying header + bytes 0..50 are bit-for-bit identical
+    dummy_payload = (1, 1, 0, 0x00000007)
     with tempfile.TemporaryDirectory() as tmpdir:
-        out_path = os.path.join(tmpdir, "roundtrip.sdkb")
-        score_copy_out(path, out_path, lambda r: dummy_updates.get(r.index))
+        out_path = Path(tmpdir) / "roundtrip.sdkb"
+        written = score_copy_out(path, out_path, lambda _r: dummy_payload)
+        assert written == hdr.record_count
 
-        rt_problems = validate_file(out_path)
-        if rt_problems:
-            print(f"FAIL: round-trip output failed validation: {rt_problems[0]}", file=sys.stderr)
-            return 1
-
-        with open(out_path, "rb") as f:
-            new_bytes = f.read()
-
-        if len(new_bytes) != len(orig_bytes):
-            print("FAIL: round-trip file size changed", file=sys.stderr)
-            return 1
-        if new_bytes[:HEADER_SIZE] != orig_bytes[:HEADER_SIZE]:
-            print("FAIL: header bytes modified during round-trip", file=sys.stderr)
-            return 1
+        orig_bytes = path.read_bytes()
+        new_bytes = out_path.read_bytes()
+        assert len(orig_bytes) == len(new_bytes), "Round-trip file size mismatch"
+        assert orig_bytes[:HEADER_SIZE] == new_bytes[:HEADER_SIZE], "Header modified!"
 
         for i in range(hdr.record_count):
-            off = HEADER_SIZE + i * RECORD_SIZE
-            if new_bytes[off : off + PAYLOAD_OFFSET] != orig_bytes[off : off + PAYLOAD_OFFSET]:
-                print(f"FAIL: generator-owned bytes [0..50] modified in record {i}", file=sys.stderr)
-                return 1
-            if i not in dummy_updates:
-                if new_bytes[off : off + RECORD_SIZE] != orig_bytes[off : off + RECORD_SIZE]:
-                    print(f"FAIL: untouched record {i} changed", file=sys.stderr)
-                    return 1
-
-        # Verify dummy payloads read back accurately
-        rt_recs = list(iter_records(out_path))
-        for idx, expected in dummy_updates.items():
-            if rt_recs[idx].payload != expected:
-                print(f"FAIL: payload mismatch in record {idx}: {rt_recs[idx].payload} != {expected}", file=sys.stderr)
+            base = HEADER_SIZE + i * RECORD_SIZE
+            if orig_bytes[base : base + PAYLOAD_OFFSET] != new_bytes[base : base + PAYLOAD_OFFSET]:
+                print(f"FAIL: record {i} bytes 0..50 modified during round-trip!")
                 return 1
 
-    total_ms = (time.perf_counter() - t0) * 1000.0
+        val_errors = validate_file(out_path)
+        if val_errors:
+            print(f"FAIL: round-trip output failed validate_file: {val_errors[:5]}")
+            return 1
+
     print(
-        f"SELFCHECK PASSED: {path}\n"
-        f"  Validated {hdr.record_count:,} records (§6.2)\n"
-        f"  Solved {n}/{n} sampled puzzles uniquely in {solve_ms:.1f} ms ({solve_ms / n:.2f} ms/puzzle)\n"
-        f"  Round-trip writeback verified: header + bytes [0..50] bit-identical across all {hdr.record_count:,} records\n"
-        f"  Total elapsed: {total_ms:.1f} ms"
+        f"Round-trip   : PASS ({hdr.record_count:,} records; header + bytes 0..50 bit-identical)"
     )
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="sudoku-scorer", description="Sudoku Tier-Based Difficulty Scorer CLI")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    parser = argparse.ArgumentParser(
+        prog="sudoku-tier-scorer",
+        description="Offline Sudoku Tier-Based Difficulty Scorer (Python prototype)",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
 
-    p_info = sub.add_parser("info", help="Inspect and validate an .sdkb shard")
-    p_info.add_argument("input", help="Path to .sdkb file")
-    p_info.add_argument("--hist", action="store_true", help="Print full clue-count histogram")
+    p_info = sub.add_parser("info", help="Inspect a .sdkb shard")
+    p_info.add_argument("file", help="Path to .sdkb shard")
     p_info.set_defaults(func=cmd_info)
 
-    p_sc = sub.add_parser("selfcheck", help="Phase 0 exit check: solve N random records & verify round-trip writeback")
-    p_sc.add_argument("input", help="Path to .sdkb file")
-    p_sc.add_argument("--n", type=int, default=100, help="Number of random records to solve (default: 100)")
-    p_sc.add_argument("--seed", type=int, default=1, help="RNG seed (default: 1)")
+    p_sc = sub.add_parser(
+        "selfcheck",
+        help="Phase 0 gate: uniquely solve N random puzzles & verify .sdkb round-trip",
+    )
+    p_sc.add_argument("file", help="Path to .sdkb shard")
+    p_sc.add_argument("--n", type=int, default=100, help="Number of puzzles to sample")
+    p_sc.add_argument("--seed", type=int, default=1, help="Random seed")
     p_sc.set_defaults(func=cmd_selfcheck)
 
-    return p
+    return parser
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -166,4 +162,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

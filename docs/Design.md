@@ -1,6 +1,6 @@
 # Sudoku Tier-Based Difficulty Scorer — Technical Design & Implementation Plan
 
-> **Document Version:** 1.1 (2026-12-23 — review fixes + §2.4 Step & Scan-Order Contract)  
+> **Document Version:** 1.0  
 > **Workflow:** Python Prototype & Validation → C++20 Production Port → Google Colab Batch Execution  
 > **Target Protocol:** `.sdkb` v1 (60-byte `PuzzleRecord`, read-only bytes `0..50`, writable scorer payload bytes `51..59`)
 
@@ -68,7 +68,7 @@ flowchart TD
         T2Hit -- Yes --> T2Rec[Assert Safe Elim\nstalls[2]++, base_tier = max(base_tier, 2)\nSet mask bit, elim_steps++]
         T2Rec --> T1
 
-        T2Hit -- No --> T3[Scan Tier 3 — Fixed Cross-Unit Patterns:\nUR 1/2/4, Quads, Fish, Short Chains, Wings\n(scan order frozen in Phase 2, see §2.4)]
+        T2Hit -- No --> T3[Scan Tier 3 — Fixed Cross-Unit Patterns:\nX-Wing, Skyscraper, 2-String Kite, ER,\nXY/XYZ/W-Wing, Swordfish, UR 1/2/4, Quads]
         T3 --> T3Hit{Progress?}
         T3Hit -- Yes --> T3Rec[Assert Safe Elim\nstalls[3]++, base_tier = max(base_tier, 3)\nSet mask bit, elim_steps++]
         T3Rec --> T1
@@ -80,7 +80,7 @@ flowchart TD
         T4Rec --> T1
     end
 
-    T4Hit -- No (Tier 5 Cutoff) --> T5Cut[base_tier = 5, stalls[5] = 1\nSet TIER5_CUTOFF bit 31 in mask]
+    T4Hit -- No (Tier 5 Cutoff) --> T5Cut[base_tier = 5, stalls[5] = 1\nSet TIER5_CUTOFF bit in mask]
     T5Cut --> Finalize
 
     Finalize[Compute final_tier via Stall-Count Upgrade Rule:\nfinal_tier = base_tier\nif base_tier in {2,3,4} and stalls[base_tier] >= threshold[base_tier]:\n    final_tier = min(5, base_tier + 1)]
@@ -95,33 +95,9 @@ flowchart TD
    - Every `(cell, digit)` in `placements` satisfies `digit == S[cell]`.
    - No `(cell, digit)` in `eliminations` satisfies `digit == S[cell]`.
    - Every step makes strictly positive progress (removes at least 1 existing candidate or fills at least 1 empty cell) to guarantee loop termination.
-
-### 2.4 Step & Scan-Order Contract (Determinism / Parity)
-
-These rules define *which* step is found first. They are part of the Python ↔ C++ parity contract.
-
-1. **Bit numbers ≠ scan order.** Bit indices in §4 are a frozen *storage* contract. Each tier also has an explicit *scan order* list (below). For Tiers 1–2 the scan order matches bit order. The Tier 3 scan order will be frozen in Phase 2 (human-difficulty order, e.g. fish/short chains before UR/quads), and Tier 4 in Phase 3.
-2. **One step = first instance.** Every detector returns only the **first** pattern instance in canonical order, never a batch. After every applied step (including every single Tier 1 placement), the loop restarts at Full House.
-3. **Canonical topology numbering** (same as `sudoku-generator/include/core/tables.hpp`): cell `i = row*9 + col`; units `0..8` = rows, `9..17` = cols, `18..26` = boxes (box `b` = `(row/3)*3 + col/3`); cells within a unit are listed in ascending row-major order; digits are scanned `1..9`.
-4. **Tier 1–2 scan order:**
-
-| Order | Technique (bit) | Outer → inner iteration | Effect |
-| :-- | :-- | :-- | :-- |
-| 1 | Full House (0) | unit 0..26 | place the single missing digit |
-| 2 | Naked Single (1) | cell 0..80 | place |
-| 3 | Hidden Single (2) | unit 0..26 → digit 1..9 | place |
-| 4 | Pointing (3) | box 0..8 → digit 1..9 → row-confined, then col-confined | eliminate `d` from the rest of the line |
-| 5 | Box/Line (4) | line unit 0..17 → digit 1..9 | eliminate `d` from the rest of the box |
-| 6 | Naked Pair (5) | unit 0..26 → cell combinations (lexicographic, ascending) | eliminate from the rest of **the scanned unit only** |
-| 7 | Hidden Pair (6) | unit 0..26 → digit combinations (lexicographic, ascending) | strip other candidates from the subset cells |
-| 8 | Naked Triple (7) | as Naked Pair, k = 3 | as Naked Pair |
-| 9 | Hidden Triple (8) | as Hidden Pair, k = 3 | as Hidden Pair |
-
-   `hidden_single_first = true` swaps orders 2 and 3. Within one step, placements/eliminations are stored sorted by `(cell, digit)`.
-5. **Subset scope = scanned unit only.** A naked subset whose cells also share a second unit (e.g. a locked pair in row + box) eliminates only inside the unit currently being scanned. The second unit is found by a later, separate step (and counts as a separate stall).
-6. **Subset validity.** *Naked-k:* exactly k empty cells of the unit, each with 2..k candidates, candidate-union popcount = k. *Hidden-k:* k digits not yet placed in the unit, each with 2..k candidate cells in the unit, whose union covers exactly k cells. A detector **never returns a step with no effect**. Patterns that would remove nothing are skipped.
-7. **Invalid puzzles.** Normal mode: conflicting givens or a candidate contradiction → write an **all-zero (unscored) payload** and log a warning. Oracle mode: a puzzle that is not uniquely solvable, or any oracle violation → hard error.
-8. **Puzzle provenance.** Mode B (early-stop easy) records are identified by `is_minimal == 0 && 32 <= clues <= 36`. Mode A / imported minimal records have `is_minimal == 1`.
+4. **One-Pattern-Per-Step & Canonical Scan Order:** Every detector returns at most one `Step`—the **first** valid pattern found in canonical order (`unit 0..26` where `0..8` = rows, `9..17` = cols, `18..26` = boxes; `cell 0..80`; `digit 1..9`; eliminations sorted by `(cell, digit)`). Hidden Single scans unit-major (`unit 0..26 → digit 1..9`). After applying any step (including each Tier 1 placement), restart from `FULL_HOUSE`.
+5. **Single-Unit Subset Scope:** For Naked Pairs/Triples (and Quads), candidates are eliminated **only from other cells in the unit currently being scanned**. If the subset cells also share a second unit (e.g., line + box), any eliminations in that second unit are discovered naturally on a subsequent step.
+6. **Invalid / Non-Unique Puzzle Policy:** In normal mode, conflicting givens or a board contradiction emit a warning and write an all-zero unscored payload `(0, 0, 0, 0)`. In Debug / Oracle mode, unsolvable or non-unique puzzles raise a hard error.
 
 ---
 
@@ -155,7 +131,10 @@ To prevent tier inversion (e.g., a puzzle with many Tier 2 pairs jumping straigh
 
 ## 4. Technique Catalogue & 32-Bit `technique_mask` Allocation
 
-Tiers are always scanned from lowest to highest. Bit indices are a frozen storage contract. The scan order *within* a tier is defined separately in §2.4 (for Tiers 1–2 it equals bit order).
+Bit indices (`0..31`) are the **frozen binary storage contract** for `technique_mask`. Execution order within each tier is governed by an explicit per-tier **`SCAN_ORDER` parity contract** (matched identically by Python and C++20):
+- **Tier 1:** `FULL_HOUSE → NAKED_SINGLE → HIDDEN_SINGLE` (or `HIDDEN_SINGLE → NAKED_SINGLE` when `hidden_single_first = true`).
+- **Tier 2:** `POINTING_PAIR_TRIPLE → BOX_LINE_REDUCTION → NAKED_PAIR → HIDDEN_PAIR → NAKED_TRIPLE → HIDDEN_TRIPLE`.
+- **Tier 3 & Tier 4:** Explicit `SCAN_ORDER` finalized in Phases 2–3 while bit assignments remain frozen.
 
 | Tier | Bit | Technique Enum | Scan Order & Detection Notes | MVP Status |
 | :--- | :---: | :--- | :--- | :--- |
@@ -219,12 +198,11 @@ For offline calibration and distribution analysis without altering `.sdkb` v1:
 ```csv
 record_idx,minlex_hash,clues,is_minimal,base_tier,final_tier,stalls_t2,stalls_t3,stalls_t4,total_steps,fill_steps,elim_steps,cands_removed,technique_mask_hex,elapsed_us
 ```
-
-Field definitions:
-- `fill_steps` = number of Tier 1 placement steps; `elim_steps` = number of Tier 2–4 steps (= `stalls_t2 + stalls_t3 + stalls_t4`); `total_steps = fill_steps + elim_steps`.
-- `cands_removed` = candidates removed by Tier 2–4 eliminations only (peer clearing after a placement is not counted).
-- `minlex_hash` is written as 16-digit lowercase hex; `technique_mask_hex` as `0x%08x`.
-- `elapsed_us` is wall-clock time and is **excluded** from determinism hashes.
+- `fill_steps`: number of Tier 1 placement steps.
+- `elim_steps`: number of Tier 2–4 elimination/pattern steps (`== stalls_t2 + stalls_t3 + stalls_t4`).
+- `total_steps`: `fill_steps + elim_steps`.
+- `cands_removed`: candidates removed by Tier 2–4 eliminations only (excludes peer clearing after digit placements).
+- `elapsed_us`: wall-clock scoring time in microseconds (excluded from determinism/parity checks).
 
 ### 5.3 Core In-Memory Data Structures
 
@@ -243,7 +221,6 @@ Field definitions:
   - `uint8_t max_aic_depth = 12`
   - `uint16_t upgrade_thresh[6] = {0, 0, 8, 5, 3, 0}`
   - `bool debug_verify_with_oracle = false`
-  - `bool record_trace = false` (Python only: keep the human-readable `Step` list)
 
 ---
 
@@ -251,13 +228,16 @@ Field definitions:
 
 ```text
 sudoku-tier-scorer/
-├── README.md
+├── README.md                      # Project overview, quickstart & CLI usage
 ├── docs/
 │   ├── Design.md                  # This design & implementation plan
 │   └── SDKB_FORMAT.md             # Frozen .sdkb v1 binary contract
-├── data/                          # (git-ignored) local copies of .sdkb shards
+├── data/                          # Git-ignored local .sdkb shards for testing
+├── out/                           # Git-ignored scored outputs & CSV reports
 ├── python/                        # Stage A: Python prototype & calibration suite
-│   ├── defs.py                    # Tech enum (bit ids), Step, ScorerConfig, ScoreResult
+│   ├── pyproject.toml             # pytest configuration
+│   ├── requirements-dev.txt       # Dev dependencies (pytest)
+│   ├── defs.py                    # Tech enum, Step, ScorerConfig, ScoreResult
 │   ├── sdkb_io.py                 # .sdkb binary reader/writer + 81-char .txt loader
 │   ├── tables.py                  # Precomputed units (27), peers (20/cell), intersections
 │   ├── board.py                   # Bitmask Board (int 9-bit cands) + Backtracking Oracle
@@ -267,12 +247,14 @@ sudoku-tier-scorer/
 │   │   ├── tier3.py               # UR 1/2/4, Quads, Fish, Short Chains, Wings
 │   │   └── tier4.py               # Unified Strong/Weak Graph BFS (X/XY/AIC) + ALS-XZ
 │   ├── scorer.py                  # Greedy Reset Loop, stall bucketing, upgrade rule
-│   ├── cli.py                     # CLI to score .txt/.sdkb & export golden test set
+│   ├── cli.py                     # CLI: info, selfcheck, score (.txt/.sdkb) & CSV export
 │   └── tests/
-│       ├── test_tables.py / test_board.py / test_sdkb_io.py  # Phase 0 foundation tests
-│       ├── test_techniques.py     # Unit tests with known textbook puzzles per technique
-│       ├── test_scorer.py         # Loop, upgrade rule, payload mapping, determinism
-│       └── test_oracle_fuzz.py    # 1,000+ puzzle oracle verification (zero false elims)
+│       ├── test_tables.py         # Topology table invariants
+│       ├── test_board.py          # Board ops & MRV oracle tests
+│       ├── test_sdkb_io.py        # .sdkb v1 test vectors & round-trip tests
+│       ├── test_techniques.py     # Unit tests per technique
+│       ├── test_scorer.py         # Greedy loop, upgrade rules & determinism tests
+│       └── test_oracle_fuzz.py    # Oracle verification on real shards (zero false elims)
 ├── cpp/                           # Stage B: High-performance C++20 production engine
 │   ├── CMakeLists.txt
 │   ├── include/
@@ -318,14 +300,13 @@ sudoku-tier-scorer/
 | Task ID | Deliverable | Concrete Implementation Details |
 | :--- | :--- | :--- |
 | **P1.1** | `python/techniques/tier1.py` | Implement `find_full_house`, `find_naked_single`, `find_hidden_single`. |
-| **P1.2** | `python/techniques/tier2.py` | Implement `find_pointing`, `find_box_line`, `find_naked_subset(k)`, `find_hidden_subset(k)`, scanned in bit order: Pointing → Box/Line → Naked Pair → Hidden Pair → Naked Triple → Hidden Triple (§2.4). |
+| **P1.2** | `python/techniques/tier2.py` | Implement `find_pointing`, `find_box_line`, `find_naked_subset(k=2,3)` (single-unit scope), `find_hidden_subset(k=2,3)` scanned in canonical order (`Pointing → Box/Line → NP → HP → NT → HT`). |
 | **P1.3** | `python/scorer.py` | Implement the Greedy Reset Loop, `stalls[6]` bucketing, `technique_mask` bit setting, Tier 5 cutoff fallback, and Debug Oracle assertion hook. |
 | **P1.4** | `python/tests/test_techniques.py` | Add unit tests for every Tier 1 & Tier 2 technique using minimal crafted board states. |
 
 **Exit Criteria:**
 - Run on 500 mixed puzzles (Mode B + Mode A) with `debug_verify_with_oracle=True`: **0 assertion failures** (zero wrong placements, zero false eliminations).
-- All Mode B (32–36 clue Easy) puzzles classify predominantly as Tier 1 or low-stall Tier 2 (report-only target: ≥ 90 % with `final_tier <= 2`).
-- Note: during Phase 1, Tiers 3–4 are stubs, so puzzles that need them temporarily fall through to the Tier 5 cutoff.
+- All Mode B (32–36 clue Easy) puzzles classify predominantly as Tier 1 or low-stall Tier 2.
 
 ---
 

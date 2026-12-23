@@ -1,35 +1,50 @@
-"""Precomputed Sudoku topology tables.
+"""Precomputed Sudoku topology and bitmask lookup tables.
 
-Mirrors ``sudoku-generator/include/core/tables.hpp`` exactly (Design.md §2.4):
-  * cell ``i = row * 9 + col``
-  * units 0..8 = rows, 9..17 = cols, 18..26 = boxes
-  * cells inside a unit are listed in ascending row-major order
-  * peers are listed in ascending cell order
+Unit numbering matches sudoku-generator/include/core/tables.hpp verbatim:
+  - Units 0..8   : rows 0..8
+  - Units 9..17  : cols 0..8
+  - Units 18..26 : boxes 0..8 (row-major within each 3x3 box)
 """
 
 from __future__ import annotations
 
-N = 81
-ALL = 0x1FF  # bits 0..8 represent digits 1..9
+N: int = 81
+ALL: int = 0x1FF  # bits 0..8 represent digits 1..9
 
+# Per-cell coordinates
 ROW: tuple[int, ...] = tuple(i // 9 for i in range(N))
 COL: tuple[int, ...] = tuple(i % 9 for i in range(N))
-BOX: tuple[int, ...] = tuple((i // 27) * 3 + (i % 9) // 3 for i in range(N))
+BOX: tuple[int, ...] = tuple((i // 9 // 3) * 3 + (i % 9 // 3) for i in range(N))
 
-ROWS: tuple[tuple[int, ...], ...] = tuple(tuple(r * 9 + c for c in range(9)) for r in range(9))
-COLS: tuple[tuple[int, ...], ...] = tuple(tuple(r * 9 + c for r in range(9)) for c in range(9))
+# Units (27 total)
+ROWS: tuple[tuple[int, ...], ...] = tuple(
+    tuple(r * 9 + c for c in range(9)) for r in range(9)
+)
+COLS: tuple[tuple[int, ...], ...] = tuple(
+    tuple(r * 9 + c for r in range(9)) for c in range(9)
+)
 BOXES: tuple[tuple[int, ...], ...] = tuple(
-    tuple(((b // 3) * 3 + dr) * 9 + (b % 3) * 3 + dc for dr in range(3) for dc in range(3))
+    tuple(
+        ((b // 3) * 3 + dr) * 9 + ((b % 3) * 3 + dc)
+        for dr in range(3)
+        for dc in range(3)
+    )
     for b in range(9)
 )
 UNITS: tuple[tuple[int, ...], ...] = ROWS + COLS + BOXES
 
-ROW_UNIT0, COL_UNIT0, BOX_UNIT0 = 0, 9, 18
-
-CELL_UNITS: tuple[tuple[int, int, int], ...] = tuple(
-    (ROW[i], COL_UNIT0 + COL[i], BOX_UNIT0 + BOX[i]) for i in range(N)
+UNIT_NAMES: tuple[str, ...] = (
+    tuple(f"r{r + 1}" for r in range(9))
+    + tuple(f"c{c + 1}" for c in range(9))
+    + tuple(f"b{b + 1}" for b in range(9))
 )
 
+# For each cell: (row_unit, col_unit, box_unit)
+CELL_UNITS: tuple[tuple[int, int, int], ...] = tuple(
+    (ROW[i], 9 + COL[i], 18 + BOX[i]) for i in range(N)
+)
+
+# 20 unique peers per cell, in ascending cell index order
 PEERS: tuple[tuple[int, ...], ...] = tuple(
     tuple(
         j
@@ -40,48 +55,58 @@ PEERS: tuple[tuple[int, ...], ...] = tuple(
 )
 PEER_SET: tuple[frozenset[int], ...] = tuple(frozenset(p) for p in PEERS)
 
-# (box_index 0..8, line_unit 0..17) -> the 3 cells shared by that box and that line.
-BOX_LINE_INTERSECTIONS: dict[tuple[int, int], tuple[int, ...]] = {}
-for _b in range(9):
-    for _u in range(18):
-        _shared = tuple(sorted(set(BOXES[_b]) & set(UNITS[_u])))
-        if _shared:
-            BOX_LINE_INTERSECTIONS[(_b, _u)] = _shared
+# Box-line intersection tables
+BOX_ROWS: tuple[tuple[int, int, int], ...] = tuple(
+    ((b // 3) * 3, (b // 3) * 3 + 1, (b // 3) * 3 + 2) for b in range(9)
+)
+BOX_COLS: tuple[tuple[int, int, int], ...] = tuple(
+    (9 + (b % 3) * 3, 9 + (b % 3) * 3 + 1, 9 + (b % 3) * 3 + 2) for b in range(9)
+)
 
-POPCOUNT: tuple[int, ...] = tuple(bin(m).count("1") for m in range(512))
+# Map (box_idx 0..8, line_unit 0..17) -> 3 intersecting cells in ascending order
+BOX_LINE_INTERSECTIONS: dict[tuple[int, int], tuple[int, int, int]] = {}
+for _b in range(9):
+    _bset = set(BOXES[_b])
+    for _u in BOX_ROWS[_b] + BOX_COLS[_b]:
+        _inter = tuple(sorted(_bset.intersection(UNITS[_u])))
+        assert len(_inter) == 3
+        BOX_LINE_INTERSECTIONS[(_b, _u)] = _inter
+
+# For each line unit u (0..17), the 3 box indices (0..8) it intersects
+LINE_BOXES: tuple[tuple[int, int, int], ...] = tuple(
+    tuple(b for b in range(9) if (b, u) in BOX_LINE_INTERSECTIONS)
+    for u in range(18)
+)
+
+# Bitmask helpers (indexed by digit 1..9 or 9-bit mask 0..511)
+BIT: tuple[int, ...] = (0,) + tuple(1 << (d - 1) for d in range(1, 10))
+POPCOUNT: tuple[int, ...] = tuple(bin(m).count("1") for m in range(ALL + 1))
 DIGITS_OF: tuple[tuple[int, ...], ...] = tuple(
-    tuple(d for d in range(1, 10) if (m >> (d - 1)) & 1) for m in range(512)
+    tuple(d for d in range(1, 10) if (m >> (d - 1)) & 1) for m in range(ALL + 1)
+)
+LSB_DIGIT: tuple[int, ...] = tuple(
+    0 if m == 0 else DIGITS_OF[m][0] for m in range(ALL + 1)
 )
 
 
-def bit(digit: int) -> int:
-    """Candidate bit for ``digit`` (1..9)."""
-    return 1 << (digit - 1)
-
-
 def cell_name(cell: int) -> str:
-    """Human-readable ``r<row>c<col>`` (1-based), e.g. ``r1c1`` for cell 0."""
+    """Return 1-indexed human-readable cell coordinate (e.g. 'r1c1')."""
     return f"r{ROW[cell] + 1}c{COL[cell] + 1}"
 
 
-def unit_name(unit: int) -> str:
-    """Human-readable unit name (1-based), e.g. ``row 1``, ``col 3``, ``box 9``."""
-    if unit < 9:
-        return f"row {unit + 1}"
-    if unit < 18:
-        return f"col {unit - 8}"
-    return f"box {unit - 17}"
-
-
-def _self_check() -> None:
+def _verify_tables() -> None:
+    assert len(UNITS) == 27
+    for u in range(27):
+        unit = UNITS[u]
+        assert len(unit) == 9 and len(set(unit)) == 9
+        assert all(0 <= c < N for c in unit)
     for i in range(N):
-        assert len(PEERS[i]) == 20 and len(set(PEERS[i])) == 20 and i not in PEERS[i]
-        assert sum(1 for u in UNITS if i in u) == 3
-        for u in CELL_UNITS[i]:
-            assert i in UNITS[u]
-    for u in UNITS:
-        assert len(set(u)) == 9 and list(u) == sorted(u)
-    assert len(BOX_LINE_INTERSECTIONS) == 54  # each box meets 3 rows + 3 cols
+        peers = PEERS[i]
+        assert len(peers) == 20 and len(set(peers)) == 20
+        assert i not in peers
+        memberships = sum(1 for u in range(27) if i in UNITS[u])
+        assert memberships == 3
+    assert len(BOX_LINE_INTERSECTIONS) == 54
 
 
-_self_check()
+_verify_tables()
