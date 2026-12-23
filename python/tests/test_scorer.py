@@ -155,3 +155,85 @@ def test_allow_uniqueness_flag_disables_ur() -> None:
 
     assert find_unique_rectangle in tier3_detectors(ScorerConfig(allow_uniqueness=True))
     assert find_unique_rectangle not in tier3_detectors(ScorerConfig(allow_uniqueness=False))
+
+
+def test_slow_path_tier4_placement_accounting(monkeypatch: pytest.MonkeyPatch) -> None:
+    import scorer
+    from defs import Step
+
+    grid = parse_grid_str(EASY_TIER1)
+    sol = solve_unique(grid)
+    assert sol is not None
+    empty_cells = [i for i, v in enumerate(grid) if v == 0]
+    target_cell = empty_cells[0]
+    target_digit = sol[target_cell]
+
+    emitted = False
+
+    def fake_t4_placement(_board, _aux):
+        nonlocal emitted
+        if not emitted:
+            emitted = True
+            return Step(
+                tech=Tech.X_CHAIN,
+                tier=4,
+                placements=((target_cell, target_digit),),
+                detail="synthetic self-confirming Tier 4 placement",
+            )
+        return None
+
+    monkeypatch.setattr(scorer, "tier1_detectors", lambda _cfg: ())
+    monkeypatch.setattr(scorer, "TIER2_DETECTORS", ())
+    monkeypatch.setattr(scorer, "tier3_detectors", lambda _cfg: ())
+    monkeypatch.setattr(scorer, "tier4_detectors", lambda _cfg: (fake_t4_placement,))
+
+    res = scorer.score_puzzle(
+        grid,
+        ScorerConfig(debug_verify_with_oracle=True, record_trace=True),
+    )
+    assert res.solved is False
+    assert res.base_tier == 5  # hits cutoff after the single fake placement
+    assert res.stalls[4] == 1
+    assert res.stalls[5] == 1
+    assert res.fill_steps == 0  # Tier 4 placement MUST NOT increment fill_steps
+    assert res.elim_steps == 1  # preserves elim_steps == sum(stalls[2:5])
+    assert res.cands_removed == 0
+    assert res.technique_mask & (1 << Tech.X_CHAIN)
+    assert res.technique_mask & (1 << Tech.TIER5_CUTOFF)
+
+
+def test_slow_path_tier4_placement_completes_last_cell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scorer
+    from defs import Step
+
+    # Build a puzzle with exactly 1 empty cell so Tier 4 placement solves the board
+    full = solve_unique(parse_grid_str(EASY_TIER1))
+    assert full is not None
+    one_hole = list(full)
+    hole_digit = one_hole[0]
+    one_hole[0] = 0
+
+    def fake_last_placement(_board, _aux):
+        return Step(
+            tech=Tech.AIC,
+            tier=4,
+            placements=((0, hole_digit),),
+            detail="synthetic final-cell Tier 4 placement",
+        )
+
+    monkeypatch.setattr(scorer, "tier1_detectors", lambda _cfg: ())
+    monkeypatch.setattr(scorer, "TIER2_DETECTORS", ())
+    monkeypatch.setattr(scorer, "tier3_detectors", lambda _cfg: ())
+    monkeypatch.setattr(scorer, "tier4_detectors", lambda _cfg: (fake_last_placement,))
+
+    res = scorer.score_puzzle(one_hole, ScorerConfig(debug_verify_with_oracle=True))
+    assert res.solved is True
+    assert res.base_tier == 4
+    assert res.final_tier == 4
+    assert res.stalls[4] == 1
+    assert res.fill_steps == 0
+    assert res.elim_steps == 1
+    assert res.cands_removed == 0
+    assert res.technique_mask == (1 << Tech.AIC)

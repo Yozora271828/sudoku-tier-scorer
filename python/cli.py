@@ -181,6 +181,7 @@ def cmd_score(args: argparse.Namespace) -> int:
     cfg = ScorerConfig(
         allow_uniqueness=not args.no_uniqueness,
         hidden_single_first=args.hidden_single_first,
+        max_aic_depth=args.max_aic_depth,
         debug_verify_with_oracle=args.verify_oracle,
         record_trace=args.trace,
     )
@@ -298,8 +299,9 @@ def cmd_score(args: argparse.Namespace) -> int:
         print("Technique hits (puzzles triggering bit):")
         for tech in sorted(Tech, key=int):
             cnt = tech_hits[tech]
-            if cnt > 0 or (9 <= int(tech) <= 19):
-                print(f"  bit {int(tech):2d} {tech.name:<22}: {cnt:,}")
+            t_bit = int(tech)
+            if cnt > 0 or (9 <= t_bit <= 19) or (22 <= t_bit <= 25) or t_bit == 31:
+                print(f"  bit {t_bit:2d} {tech.name:<22}: {cnt:,}")
 
     if args.csv_out:
         print(f"CSV written  : {args.csv_out}")
@@ -360,6 +362,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-uniqueness",
         action="store_true",
         help="Disable Unique Rectangle detectors (sets allow_uniqueness=False)",
+    )
+    p_score.add_argument(
+        "--max-aic-depth",
+        type=int,
+        default=12,
+        help="Maximum odd link depth for Tier 4 X-Chain / XY-Chain / AIC BFS (default: 12)",
     )
     p_score.add_argument(
         "--tech-stats",

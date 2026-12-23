@@ -84,3 +84,45 @@ def test_phase2_oracle_fuzz_2000_and_tier3_coverage() -> None:
     res_436 = score_puzzle(rec_436.cells, config=cfg)
     assert res_436.technique_mask & (1 << 10)
     assert res_436.stalls[3] >= 1
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    not (MIXED_SHARD.is_file() and ROYLE17_SHARD.is_file()),
+    reason="Real Mode A / Mode B / Royle 17 .sdkb shards not present in ../data",
+)
+def test_phase3_oracle_fuzz_3000_stratified_and_tier4_coverage() -> None:
+    mixed = list(iter_records(MIXED_SHARD))
+    mode_b_records = [r for r in mixed if r.is_minimal == 0 and 32 <= r.clues <= 36]
+    mode_a_records = [r for r in mixed if r.is_minimal == 1 and 22 <= r.clues <= 29]
+    royle_records = list(iter_records(ROYLE17_SHARD))
+
+    rng = random.Random(1)
+    sample = (
+        rng.sample(mode_b_records, min(500, len(mode_b_records)))
+        + rng.sample(mode_a_records, min(1500, len(mode_a_records)))
+        + rng.sample(royle_records, min(1000, len(royle_records)))
+    )
+    assert len(sample) == 3000
+
+    cfg = ScorerConfig(debug_verify_with_oracle=True)
+    combined_mask = 0
+    for rec in sample:
+        res = score_puzzle(rec.cells, config=cfg)
+        assert not res.invalid
+        assert 1 <= res.base_tier <= 5
+        assert 1 <= res.final_tier <= 5
+        assert res.elim_steps == sum(res.stalls[2:5])
+        assert res.total_steps == res.fill_steps + res.elim_steps
+        combined_mask |= res.technique_mask
+
+    # Verify all MVP Tier 4 bits (22..25) and Tier 5 Cutoff (31) are exercised
+    expected_bits = (22, 23, 24, 25, 31)
+    missing_bits = [b for b in expected_bits if not (combined_mask & (1 << b))]
+    assert missing_bits == [], f"Tier 4/5 bits not exercised in 3,000 puzzles: {missing_bits}"
+
+    # Determinism check on a 50-puzzle slice
+    for rec in sample[:50]:
+        r1 = score_puzzle(rec.cells, config=cfg)
+        r2 = score_puzzle(rec.cells, config=cfg)
+        assert r1 == r2

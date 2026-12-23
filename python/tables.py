@@ -55,6 +55,13 @@ PEERS: tuple[tuple[int, ...], ...] = tuple(
 )
 PEER_SET: tuple[frozenset[int], ...] = tuple(frozenset(p) for p in PEERS)
 
+# 81-bit cell masks (bit c = cell c) for fast Tier 4 chain/ALS intersection
+ALL_CELLS_MASK: int = (1 << N) - 1
+CELL_BIT: tuple[int, ...] = tuple(1 << i for i in range(N))
+PEER_MASK: tuple[int, ...] = tuple(
+    sum(1 << j for j in PEERS[i]) for i in range(N)
+)
+
 # Box-line intersection tables
 BOX_ROWS: tuple[tuple[int, int, int], ...] = tuple(
     ((b // 3) * 3, (b // 3) * 3 + 1, (b // 3) * 3 + 2) for b in range(9)
@@ -120,6 +127,8 @@ def _verify_tables() -> None:
         assert i not in peers
         memberships = sum(1 for u in range(27) if i in UNITS[u])
         assert memberships == 3
+        assert PEER_MASK[i].bit_count() == 20
+        assert (PEER_MASK[i] & CELL_BIT[i]) == 0
     assert len(BOX_LINE_INTERSECTIONS) == 54
     assert len(UR_RECTS) == 486
     for q0, q1, q2, q3 in UR_RECTS:

@@ -23,6 +23,13 @@ from techniques.tier3 import (
     find_xy_wing,
     find_xyz_wing,
 )
+from techniques.tier4 import (
+    build_aux_views,
+    find_aic,
+    find_als_xz,
+    find_x_chain,
+    find_xy_chain,
+)
 
 
 def _mask(*digits: int) -> int:
@@ -577,3 +584,344 @@ def test_naked_and_hidden_quad_tier3_mapping_and_single_unit_scope() -> None:
     assert steph.tech == Tech.HIDDEN_QUAD
     assert steph.tier == 3  # explicitly verify tier=3 (not hardcoded to 2!)
     assert steph.eliminations == ((0, 1), (6, 3))
+
+
+# ---- Tier 4 ----
+
+
+def _single_digit_board(d: int, cells_with_d: list[int], filler: int = _mask(8, 9)) -> Board:
+    """Create a board where ONLY cells_with_d carry candidate d; all others carry filler."""
+    vals, cands = _blank_board(filler)
+    for c in cells_with_d:
+        cands[c] = filler | BIT[d]
+    return Board.from_candidates(vals, cands)
+
+
+def test_x_chain_positive_negative_and_shortest_tiebreak() -> None:
+    # Negative: 3 copies of digit 1 in every active unit -> no strong links
+    b_neg = _single_digit_board(1, [_rc(0, 0), _rc(0, 3), _rc(0, 6)])
+    assert find_x_chain(b_neg, build_aux_views(b_neg)) is None
+
+    # Positive depth-5 X-Chain on digit 1 (constructed so ONLY r1, r4, r8 have strong links):
+    #   r1c1 = r1c6 - r4c6 = r4c7 - r8c7 = r8c2  => eliminates r3c2!=1 (sees r1c1 in b1, r8c2 in c2)
+    #   All other units containing digit 1 have >= 3 cells (no pointing pairs / shorter chains).
+    cells_x = [
+        _rc(0, 0), _rc(0, 5),  # r1 strong (only 2)
+        _rc(3, 5), _rc(3, 6),  # r4 strong (only 2)
+        _rc(7, 6), _rc(7, 1),  # r8 strong (only 2)
+        # Target r3c2 (2,1) sees r1c1 (b1) and r8c2 (c2)
+        _rc(2, 1),
+        # Break b1, b2, c2, c6, c7, and any new row/col/box pairs cleanly:
+        _rc(1, 2), _rc(1, 4), _rc(1, 5), _rc(1, 8),  # r2: 4 cells
+        _rc(2, 4), _rc(2, 7), _rc(2, 8),             # r3: 4 cells
+        _rc(4, 1), _rc(4, 4), _rc(4, 6),             # r5: 3 cells
+        _rc(5, 1), _rc(5, 4), _rc(5, 6),             # r6: 3 cells
+        _rc(6, 4), _rc(6, 7), _rc(6, 8),             # r7: 3 cells
+        _rc(8, 7),                                   # r9: 1 cell
+        # Wait: b4 has (4,1),(5,1) -> add (4,2) & (5,2) to break b4 & c3? Better: move (4,1),(5,1)
+    ]
+    # Replace r5/r6/b4/b5/b6/b9 filler by verifying every unit has != 2 except r1, r4, r8:
+    cells_x = [
+        _rc(0, 0), _rc(0, 5),              # r1 = 2 (strong)
+        _rc(3, 5), _rc(3, 6),              # r4 = 2 (strong)
+        _rc(7, 6), _rc(7, 1),              # r8 = 2 (strong)
+        _rc(2, 1),                         # target (sees r1c1 via b1 & r8c2 via c2)
+        _rc(1, 0), _rc(1, 5), _rc(1, 6),   # r2 = 3
+        _rc(2, 0), _rc(2, 5), _rc(2, 6),   # r3 = 3 (b1={r1c1,r2c1,r3c1,r3c2}=4, b2=3)
+        _rc(4, 1), _rc(4, 5), _rc(4, 6),   # r5 = 3
+        _rc(5, 1), _rc(5, 5), _rc(5, 6),   # r6 = 3 (b5=3, b6=3)
+        _rc(6, 1), _rc(6, 6), _rc(6, 7),   # r7 = 3 (b7={r8c2,r7c2}, add r7c0)
+        _rc(6, 0),                         # b7={r7c1,r7c2,r8c2}=3, c1=4, r7=4
+        _rc(8, 6), _rc(8, 7), _rc(8, 8),   # r9 = 3 (b9=5, c8=2? add r8c8? no r8=2!)
+    ]
+    # Verify unit counts cleanly: replace (8,8) -> add (4,7),(5,7) so c8=4, r5=4, r6=4, b6=5.
+    cells_x = [
+        _rc(0, 0), _rc(0, 5),              # r1 = 2 (strong)
+        _rc(3, 5), _rc(3, 6),              # r4 = 2 (strong)
+        _rc(7, 6), _rc(7, 1),              # r8 = 2 (strong)
+        _rc(2, 1),                         # target (sees r1c1 via b1 & r8c2 via c2)
+        _rc(1, 0), _rc(1, 5), _rc(1, 6),   # r2 = 3
+        _rc(2, 0), _rc(2, 5), _rc(2, 6),   # r3 = 3
+        _rc(4, 1), _rc(4, 5), _rc(4, 6),   # r5 = 3
+        _rc(5, 1), _rc(5, 5), _rc(5, 6),   # r6 = 3
+        _rc(6, 0), _rc(6, 1), _rc(6, 6),   # r7 = 3
+        _rc(8, 6), _rc(8, 7), _rc(8, 8),   # r9 = 3
+        _rc(6, 7), _rc(6, 8),              # r7=5, c8=2? -> add (4,7),(4,8)
+        _rc(4, 7), _rc(4, 8),              # r5=5, c8=3, c9=2? -> add (5,8)
+        _rc(5, 8),                         # r6=4, c9=3
+    ]
+    # b4 currently has (4,1),(5,1) = 2 -> add (5,0) so b4=3, c1=5, r6=5
+    cells_x.append(_rc(5, 0))
+    # b3 currently has (1,6),(2,6) = 2 -> add (2,7) so b3=3, r3=4, c8=4
+    cells_x.append(_rc(2, 7))
+    # Check EVERY unit count on cells_x explicitly
+    from tables import UNITS
+    unit_counts = [sum(1 for c in u if c in cells_x) for u in UNITS]
+    strong_units = [u_idx for u_idx, cnt in enumerate(unit_counts) if cnt == 2]
+    assert strong_units == [0, 3, 7], f"Unexpected strong units: {strong_units}"
+
+    bx = _single_digit_board(1, cells_x)
+    step = find_x_chain(bx, build_aux_views(bx))
+    assert step is not None
+    assert step.tech == Tech.X_CHAIN
+    assert step.tier == 4
+    assert "[len=5]" in step.detail
+    assert (_rc(2, 1), 1) in step.eliminations
+
+    # Shortest-chain-first tie-break: add a depth-3 X-Chain starting at a LATER cell
+    # (r4, r8 remain length-3? check with a clean unit-verified self-confirming odd cycle)
+    b_self_cells = [
+        _rc(0, 0), _rc(0, 5),  # r1 strong (only 2)
+        _rc(3, 5), _rc(3, 1),  # r4 strong (only 2)
+        _rc(2, 1),             # b1 strong with (0,0) (only 2)
+        # Break c6, c2, r5, r6, r7, b2, b4, b5, b7, etc.
+        _rc(4, 1), _rc(4, 5), _rc(4, 6),  # r5 = 3
+        _rc(5, 1), _rc(5, 5), _rc(5, 6),  # r6 = 3
+        _rc(6, 1), _rc(6, 5), _rc(6, 6),  # r7 = 3
+        _rc(4, 2), _rc(5, 2), _rc(6, 2),  # b4=3+2 -> c3=3, b7=3+1
+        _rc(4, 3), _rc(5, 3), _rc(6, 3),  # c4=3, b5=..., r5=5, r6=5, r7=5
+    ]
+    # Add (6,0)? Check strong units:
+    b_self_cells = [
+        _rc(0, 0), _rc(0, 5),              # r1 = 2 (strong)
+        _rc(3, 5), _rc(3, 1),              # r4 = 2 (strong)
+        _rc(2, 1),                         # b1 = 2 (strong with r1c1)
+        _rc(4, 0), _rc(4, 1), _rc(4, 5),   # r5 = 3
+        _rc(5, 0), _rc(5, 1), _rc(5, 5),   # r6 = 3
+        _rc(6, 0), _rc(6, 1), _rc(6, 5),   # r7 = 3
+        _rc(3, 3),                         # wait breaks r4! Don't touch r4.
+    ]
+    b_self_cells = [
+        _rc(0, 0), _rc(0, 5),              # r1 = 2 (strong)
+        _rc(3, 5), _rc(3, 1),              # r4 = 2 (strong)
+        _rc(2, 1),                         # b1 = 2 (strong with r1c1)
+        _rc(4, 1), _rc(4, 2), _rc(4, 5),   # r5 = 3
+        _rc(5, 1), _rc(5, 2), _rc(5, 5),   # r6 = 3
+        _rc(6, 1), _rc(6, 2), _rc(6, 5),   # r7 = 3
+        _rc(4, 0), _rc(5, 0), _rc(6, 0),   # c1=4, b4=5, b7=3
+        _rc(6, 4), _rc(5, 4), _rc(4, 4),   # c5=3, b5=5, b8=3
+        _rc(6, 3),                         # breaks b8=2 -> b8=3, c4=1, r7=5
+    ]
+    # Check unit counts: only r1(0), r4(3), b1(18) should be strong!
+    sc_counts = [sum(1 for c in u if c in b_self_cells) for u in UNITS]
+    sc_strong = [u_idx for u_idx, cnt in enumerate(sc_counts) if cnt == 2]
+    assert sc_strong == [0, 3, 18], f"Unexpected self-confirm strong units: {sc_strong}"
+
+    b_sc = _single_digit_board(1, b_self_cells)
+    step_sc = find_x_chain(b_sc, build_aux_views(b_sc))
+    assert step_sc is not None
+    assert step_sc.tech == Tech.X_CHAIN
+    assert step_sc.tier == 4
+    # Shortest-chain-first tie-break: the len=3 chain r1c1=r1c6-r4c6=r4c2 beats the len=5
+    # self-confirming odd cycle r1c1=r1c6-r4c6=r4c2-r3c2=r1c1 (which is strictly longer).
+    assert "[len=3]" in step_sc.detail
+    assert step_sc.eliminations == ((_rc(2, 1), 1), (_rc(4, 0), 1), (_rc(5, 0), 1))
+
+
+def test_xy_chain_positive_nonbivalue_target_and_negative() -> None:
+    # 4-cell depth-7 XY-Chain:
+    #   A = r1c1 {1, 2}  (start: 1)
+    #   B = r1c4 {2, 3}  (shares r1 on 2)
+    #   C = r4c4 {3, 4}  (shares c4 on 3)
+    #   D = r4c2 {4, 1}  (shares r4 on 4; end: 1)
+    #   Target: r2c2 (1, 1) is a NON-BIVALUE cell {1, 5, 6, 7} seeing A (box 1) and D (col 2)!
+    #   Chain: r1c1(1) = r1c1(2) - r1c4(2) = r1c4(3) - r4c4(3) = r4c4(4) - r4c2(4) = r4c2(1)
+    #   Note: A and D do NOT share a row/col, wait A=r1c1 and D=r4c2 are in different boxes?
+    #   Box of r2c2 is b1 (same as r1c1), col of r2c2 is c2 (same as r4c2)!
+    #   Check there's no shorter 3-cell XY-Wing: digits are {1,2},{2,3},{3,4},{4,1} (4 digits!).
+    vals, cands = _blank_board(_mask(6, 7, 8, 9))
+    cands[_rc(0, 0)] = _mask(1, 2)
+    cands[_rc(0, 3)] = _mask(2, 3)
+    cands[_rc(3, 3)] = _mask(3, 4)
+    cands[_rc(3, 1)] = _mask(4, 1)
+    # Non-bivalue target (4 candidates!) seeing both r1c1 (b1) and r4c2 (c2)
+    target = _rc(1, 1)
+    cands[target] = _mask(1, 5, 6, 7)
+
+    b = Board.from_candidates(vals, cands)
+    step = find_xy_chain(b, build_aux_views(b))
+    assert step is not None
+    assert step.tech == Tech.XY_CHAIN
+    assert step.tier == 4
+    assert "[len=7]" in step.detail
+    assert step.eliminations == ((target, 1),)
+
+    # Negative: break the link between B and C (change C from {3,4} to {5,4})
+    cands_neg = list(cands)
+    cands_neg[_rc(3, 3)] = _mask(5, 4)
+    b_neg = Board.from_candidates(vals, cands_neg)
+    assert find_xy_chain(b_neg, build_aux_views(b_neg)) is None
+
+
+def test_aic_type2_different_digit_and_cell_reduction() -> None:
+    # AIC Type 2 (different-digit endpoints in same cell):
+    #   Start (0,0)(1) [r1c1=1] --strong unit r1--> (0,4)(1)
+    #   --weak cell r1c5--> (0,4)(2)
+    #   --strong unit c5--> (3,4)(2)
+    #   So (r1c1(1) ∨ r4c5(2)).
+    #   Wait: r1c1 and r4c5 don't see each other! For Type 2 (different-digit weak link),
+    #   endpoints must be in the SAME cell, e.g. r1c1(1) and r1c1(2):
+    #   In r1c1: {1, 2, 5, 6} (4 candidates, NOT bivalue).
+    #   (0,0)(1) = (0,4)(1)  [r1 strong on 1]
+    #   - (0,4)(2)           [same cell r1c5]
+    #   = (3,4)(2)           [c5 strong on 2]
+    #   - (3,0)(2)           [r4 weak on 2]
+    #   = (0,0)(2)           [c1 strong on 2]
+    #   Wait: endpoints (0,0)(1) and (0,0)(2) are BOTH in r1c1!
+    #   Their common weak neighbors inside r1c1 are (0,0)(5) and (0,0)(6) -> CELL REDUCTION!
+    #   Also any cell seeing (0,0) on 1 or 2? No, only same cell sees both distinct digits.
+    vals, cands = _blank_board(_mask(7, 8, 9))
+    cands[_rc(0, 0)] = _mask(1, 2, 5, 6)
+    cands[_rc(0, 4)] = _mask(1, 2, 7, 8)
+    cands[_rc(3, 4)] = _mask(2, 7, 8, 9)
+    cands[_rc(3, 0)] = _mask(2, 7, 8, 9)
+
+    b = Board.from_candidates(vals, cands)
+    step = find_aic(b, build_aux_views(b))
+    assert step is not None
+    assert step.tech == Tech.AIC
+    assert step.tier == 4
+    assert (_rc(0, 0), 5) in step.eliminations
+    assert (_rc(0, 0), 6) in step.eliminations
+
+    # Verify Type 2 cross-digit peer elimination:
+    #   If endpoints are r1c1(1) and r4c1(2), common weak neighbor is r1c1(2) AND r4c1(1)!
+    #   Let's build depth-3 AIC between r1c1(1) and r4c1(2):
+    #     r1c1(1) = r1c5(1) - r1c5(2) = r4c5(2) -> endpoints share? No, r4c5(2) sees r4c1(2)
+    #     Better: r1c1(1) = r1c5(1) - r1c5(2) = r1c5(2)? no, add r1c5 bivalue? No, make r4c1(2) end:
+    #     r1c1(1) = r1c5(1) - r4c5(1) = r4c5(2) [bivalue r4c5={1,2}] -> endpoint r4c5(2) sees r4c5(1) & r4c1(2), not r1c1(1).
+    #     Make endpoint r1c4(2) see r1c1(2) (same digit), wait:
+    #     To eliminate (c_s, d_t) AND (c_t, d_s) where c_s != c_t share a unit and d_s != d_t:
+    #       c_s = r1c1, c_t = r4c1 (same col c1), d_s = 1, d_t = 2.
+    #       r1c1(1) = r1c5(1) - r4c5(1) = r4c5(2) - r4c1(2)? no, ends OFF.
+    #       Add bivalue r4c1={2,3} and strong r4c5(2)=r4c1(2):
+    #       r1c1(1) = r1c5(1) - r1c5(2) = r4c5(2) - ... -> if c1 weak 2:
+    #       r1c1(1) = r1c5(1) - r1c5(3) = r1c5(3)...
+    #       Easiest: r1c1(1) = r1c5(1) - r1c5(2) = r4c5(2) - r4c1(2) ... -> use r1c1 {1,2,7}, r4c1 {1,2,8}.
+    #       Connect r1c1(1) to r4c1(2) in 3 links:
+    #         r1c1(1) = r1c5(1) - r4c1(1)? no.
+    #         r1c1(1) = r4c1(1) [c1 strong on 1] - r4c1(3) [cell] = r4c1(2)? (need bivalue)
+    #       5 links:
+    #         r1c1(1) = r1c5(1) - r1c5(2) = r1c5? no.
+    #         r1c1(1) = r1c5(1) - r4c5(1) = r4c5(3) [bivalue] - r4c1(3) = r4c1(2) [bivalue]!
+    vals2, cands2 = _blank_board(_mask(7, 8, 9))
+    cands2[_rc(0, 0)] = _mask(1, 2, 7, 8)  # s = r1c1(1)
+    cands2[_rc(0, 4)] = _mask(1, 7, 8, 9)  # r1 strong on 1
+    cands2[_rc(3, 4)] = _mask(1, 3)        # bivalue {1, 3}
+    cands2[_rc(3, 0)] = _mask(1, 2, 3)     # non-bivalue containing 1,2,3 (break c1 strong on 1 with r6c1)
+    cands2[_rc(5, 0)] = _mask(1, 7, 8, 9)  # extra 1 in c1
+    cands2[_rc(3, 8)] = _mask(2, 7, 8, 9)  # wait: need strong r4c1(3)=r4c1(2)? no, r4c1 has 3 cands!
+    # Make r4c1(3) = r4c1(2) impossible; use strong unit r4 on 2? Use bivalue r4c1={2,3} and target r1c1(2):
+    # Wait: if r4c1={2,3} and r1c1={1,2,7}, then r4c1(2) and r1c1(1) eliminate r1c1(2)!
+    # Because r1c1(2) is weak to r1c1(1) (same cell) AND weak to r4c1(2) (same col c1)!
+    cands2[_rc(3, 0)] = _mask(2, 3)        # bivalue {2, 3}; target is r1c1(2)!
+    cands2[_rc(5, 0)] = _mask(7, 8, 9)     # remove extra 1
+    cands2[_rc(4, 0)] = _mask(1, 7, 8, 9)  # keep c1 weak on 1
+    b2 = Board.from_candidates(vals2, cands2)
+    step2 = find_aic(b2, build_aux_views(b2))
+    assert step2 is not None
+    assert step2.tech == Tech.AIC
+    assert step2.tier == 4
+    assert (_rc(0, 0), 2) in step2.eliminations
+
+
+def test_als_xz_singly_linked_and_pair_order() -> None:
+    # Singly-linked ALS-XZ:
+    #   ALS A (size 1): r1c1 {1, 2}
+    #   ALS B (size 2): r1c5 {1, 3}, r2c5 {2, 3}  -> wait {1,2,3} in c5!
+    #   Wait: r1c5 sees r1c1 (row 1), r2c5 does NOT see r1c1.
+    #   Digit 1 is in A={r1c1} and B={r1c5} -> r1c1 sees r1c5 -> RCC x = 1!
+    #   Digit 2 is in A={r1c1} and B={r2c5} -> r1c1 does NOT see r2c5 -> Z = 2!
+    #   Wait: any cell seeing r1c1 AND r2c5? r1c5 (in B) and r2c1 (box 1 with r1c1, row 2 with r2c5)!
+    #   Target: r2c1 (1, 0) has candidate 2 -> eliminated!
+    vals, cands = _blank_board(_mask(6, 7, 8, 9))
+    cands[_rc(0, 0)] = _mask(1, 2)
+    cands[_rc(0, 4)] = _mask(1, 3)
+    cands[_rc(1, 4)] = _mask(2, 3)
+    cands[_rc(1, 0)] = _mask(2, 4, 5, 6)  # target seeing A(r1c1) and B's 2-cell(r2c5)
+
+    b = Board.from_candidates(vals, cands)
+    step = find_als_xz(b, build_aux_views(b))
+    assert step is not None
+    assert step.tech == Tech.ALS_XZ
+    assert step.tier == 4
+    assert "Singly-linked" in step.detail
+    assert "RCC=1" in step.detail
+    assert step.eliminations == ((_rc(1, 0), 2),)
+
+    # Negative: break RCC by giving r2c5 digit 1 (r1c1 does not see r2c5)
+    cands_neg = list(cands)
+    cands_neg[_rc(1, 4)] = _mask(1, 2, 3)
+    # Also make B size 3? No, {1,2,3} in 2 cells is only 3 cands (still size 2 ALS!),
+    # now neither 1 nor 2 is an RCC because r1c1 can't see r2c5.
+    b_neg = Board.from_candidates(vals, cands_neg)
+    assert find_als_xz(b_neg, build_aux_views(b_neg)) is None
+
+
+def test_als_xz_doubly_linked() -> None:
+    # Doubly-linked ALS-XZ in DIFFERENT boxes (so no smaller box-based pair precedes it):
+    #   ALS A (size 2, row 1): r1c1 {1, 4}, r1c2 {2, 4}  -> cands {1, 2, 4}
+    #   ALS B (size 2, row 4): r4c1 {1, 5}, r4c2 {2, 5}  -> cands {1, 2, 5}
+    #   RCCs: 1 (r1c1 sees r4c1 in c1) AND 2 (r1c2 sees r4c2 in c2) -> {1, 2}!
+    #   Targets:
+    #     - RCC 1 in r7c1 (sees all 1s in A & B) -> eliminated!
+    #     - Non-RCC 4 of A in r1c8 (sees all 4s in A) -> eliminated!
+    #     - Non-RCC 5 of B in r4c8 (sees all 5s in B) -> eliminated!
+    vals, cands = _blank_board(_mask(6, 7, 8, 9))
+    cands[_rc(0, 0)] = _mask(1, 4)
+    cands[_rc(0, 1)] = _mask(2, 4)
+    cands[_rc(3, 0)] = _mask(1, 5)
+    cands[_rc(3, 1)] = _mask(2, 5)
+    cands[_rc(6, 0)] = _mask(1, 6, 7, 8)  # sees 1-cells in A & B
+    cands[_rc(0, 7)] = _mask(4, 6, 7, 8)  # sees 4-cells in A (non-RCC)
+    cands[_rc(3, 7)] = _mask(5, 6, 7, 8)  # sees 5-cells in B (non-RCC)
+
+    b = Board.from_candidates(vals, cands)
+    step = find_als_xz(b, build_aux_views(b))
+    assert step is not None
+    assert step.tech == Tech.ALS_XZ
+    assert step.tier == 4
+    assert "Doubly-linked" in step.detail
+    assert "RCC={1,2}" in step.detail
+    assert (_rc(6, 0), 1) in step.eliminations
+    assert (_rc(0, 7), 4) in step.eliminations
+    assert (_rc(3, 7), 5) in step.eliminations
+
+    # Verify cross-elimination into partner ALS (r1c4!=4):
+    #   A (size 2, r1/b1): r1c1 {1, 2, 4}, r1c2 {1, 2, 4}            -> cands {1, 2, 4}
+    #   B (size 4, b2)   : r1c4 {1, 4, 5}, r1c5 {1, 2, 5},
+    #                      r2c4 {4, 5, 6}, r2c5 {4, 5, 6}            -> cands {1, 2, 4, 5, 6}
+    #   (Zero size-1 ALSs anywhere; zero smaller pairs hit!)
+    #   RCCs: 1 (r1) and 2 (r1). Digit 4 is NOT an RCC because r2c4/r2c5 don't see A,
+    #   yet r1c4 (inside B!) sees ALL 4-cells of A -> doubly-linked eliminates r1c4 != 4!
+    vals_c, cands_c = _blank_board(_mask(7, 8, 9))
+    cands_c[_rc(0, 0)] = _mask(1, 2, 4)
+    cands_c[_rc(0, 1)] = _mask(1, 2, 4)
+    cands_c[_rc(0, 3)] = _mask(1, 4, 5)
+    cands_c[_rc(0, 4)] = _mask(1, 2, 5)
+    cands_c[_rc(1, 3)] = _mask(4, 5, 6)
+    cands_c[_rc(1, 4)] = _mask(4, 5, 6)
+    bc = Board.from_candidates(vals_c, cands_c)
+    step_c = find_als_xz(bc, build_aux_views(bc))
+    assert step_c is not None
+    assert step_c.tech == Tech.ALS_XZ
+    assert "Doubly-linked" in step_c.detail
+    assert "RCC={1,2}" in step_c.detail
+    assert (_rc(0, 3), 4) in step_c.eliminations
+
+
+def test_tier4_lazy_aux_views() -> None:
+    # Build a board with an X-Chain so find_x_chain hits; ALS list MUST remain unbuilt
+    vals, cands = _blank_board(_mask(6, 7, 8, 9))
+    cands[_rc(0, 0)] = _mask(1, 2)
+    cands[_rc(0, 3)] = _mask(2, 3)
+    cands[_rc(3, 3)] = _mask(3, 4)
+    cands[_rc(3, 1)] = _mask(4, 1)
+    cands[_rc(1, 1)] = _mask(1, 5, 6, 7)
+
+    b = Board.from_candidates(vals, cands)
+    aux = build_aux_views(b)
+    assert aux.has_als is False
+    step = find_xy_chain(b, aux)
+    assert step is not None
+    assert aux.has_als is False

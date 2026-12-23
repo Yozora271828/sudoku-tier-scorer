@@ -1,6 +1,6 @@
 # Sudoku Tier-Based Difficulty Scorer — Technical Design & Implementation Plan
 
-> **Document Version:** 1.1  
+> **Document Version:** 1.2  
 > **Workflow:** Python Prototype & Validation → C++20 Production Port → Google Colab Batch Execution  
 > **Target Protocol:** `.sdkb` v1 (60-byte `PuzzleRecord`, read-only bytes `0..50`, writable scorer payload bytes `51..59`)
 
@@ -95,7 +95,7 @@ flowchart TD
    - Every `(cell, digit)` in `placements` satisfies `digit == S[cell]`.
    - No `(cell, digit)` in `eliminations` satisfies `digit == S[cell]`.
    - Every step makes strictly positive progress (removes at least 1 existing candidate or fills at least 1 empty cell) to guarantee loop termination.
-4. **One-Pattern-Per-Step & Canonical Scan Order:** Every detector returns at most one `Step`—the **first** valid pattern found in canonical order (`unit 0..26` where `0..8` = rows, `9..17` = cols, `18..26` = boxes; `cell 0..80`; `digit 1..9`; eliminations sorted by `(cell, digit)`). Hidden Single scans unit-major (`unit 0..26 → digit 1..9`). After applying any step (including each Tier 1 placement), restart from `FULL_HOUSE`.
+4. **One-Pattern-Per-Step & Canonical Scan Order:** Every detector returns at most one `Step`—the **first** valid pattern found in canonical order (`unit 0..26` where `0..8` = rows, `9..17` = cols, `18..26` = boxes; `cell 0..80`; `digit 1..9`; eliminations sorted by `(cell, digit)`). Hidden Single scans unit-major (`unit 0..26 → digit 1..9`). After applying any step (including each Tier 1 placement), restart from `FULL_HOUSE`. Slow-path steps that return `placements` (e.g., Tier 4 self-confirming odd cycles) are still recorded under `stalls[tier] += 1` and `elim_steps += 1` (never `fill_steps`), preserving `elim_steps == stalls_t2 + stalls_t3 + stalls_t4`, and exit cleanly if `empty_cells == 0`.
 5. **Single-Unit Subset Scope:** For Naked Pairs/Triples (and Quads), candidates are eliminated **only from other cells in the unit currently being scanned**. If the subset cells also share a second unit (e.g., line + box), any eliminations in that second unit are discovered naturally on a subsequent step.
 6. **Invalid / Non-Unique Puzzle Policy:** In normal mode, conflicting givens or a board contradiction emit a warning and write an all-zero unscored payload `(0, 0, 0, 0)`. In Debug / Oracle mode, unsolvable or non-unique puzzles raise a hard error.
 
@@ -135,7 +135,7 @@ Bit indices (`0..31`) are the **frozen binary storage contract** for `technique_
 - **Tier 1:** `FULL_HOUSE → NAKED_SINGLE → HIDDEN_SINGLE` (or `HIDDEN_SINGLE → NAKED_SINGLE` when `hidden_single_first = true`).
 - **Tier 2:** `POINTING_PAIR_TRIPLE → BOX_LINE_REDUCTION → NAKED_PAIR → HIDDEN_PAIR → NAKED_TRIPLE → HIDDEN_TRIPLE`.
 - **Tier 3:** `X_WING (13) → SKYSCRAPER (12) → TWO_STRING_KITE (14) → EMPTY_RECTANGLE (15) → XY_WING (17) → W_WING (16) → XYZ_WING (19) → SWORDFISH (18) → UNIQUE_RECTANGLE (9: Type 1 → Type 2 → Type 4) → NAKED_QUAD (10) → HIDDEN_QUAD (11)` *(human cognitive order; `UNIQUE_RECTANGLE` omitted when `allow_uniqueness = false`; optional bits `20..21` deferred post-MVP).*
-- **Tier 4:** Explicit `SCAN_ORDER` finalized in Phase 3 while bit assignments remain frozen.
+- **Tier 4:** `X_CHAIN (22) → XY_CHAIN (23) → AIC (24) → ALS_XZ (25)` *(chain modes use shortest-chain-first branch-and-bound BFS minimizing odd link depth `1, 3, ..., <= max_aic_depth`, then smallest canonical start node `s`, then smallest end node `t >= s`; self-confirming odd cycles `t == s` emit `placements` in all three chain modes; `X_CHAIN`/`XY_CHAIN` traverse strictly digit-only / bivalue-peer edges respectively while non-self target eliminations intersect all board cells containing `d_s`; `AIC` eliminates `weak_all[s] ∩ weak_all[t]`; `ALS_XZ` enumerates disjoint ALSs of size `1..4` deduped and sorted by `(len(cells), cells)` and scans pairs in strict `for i in range(N): for j in range(i + 1, N)` order; optional bits `26..27` deferred post-MVP).*
 
 | Tier | Bit | Technique Enum | Scan Order & Detection Notes | MVP Status |
 | :--- | :---: | :--- | :--- | :--- |

@@ -2,12 +2,14 @@
 
 from tables import (
     ALL,
+    ALL_CELLS_MASK,
     BIT,
     BOX,
     BOX_COLS,
     BOX_LINE_INTERSECTIONS,
     BOX_ROWS,
     BOXES,
+    CELL_BIT,
     CELL_UNITS,
     COL,
     COLS,
@@ -15,6 +17,7 @@ from tables import (
     LINE_BOXES,
     LSB_DIGIT,
     N,
+    PEER_MASK,
     PEER_SET,
     PEERS,
     POPCOUNT,
@@ -105,3 +108,14 @@ def test_ur_rects_invariants() -> None:
         assert len(boxes) == 2
         # Two cells in each box
         assert sum(1 for q in (q0, q1, q2, q3) if BOX[q] == BOX[q0]) == 2
+
+
+def test_cell_bit_and_peer_mask_equivalence() -> None:
+    assert ALL_CELLS_MASK == (1 << N) - 1
+    assert ALL_CELLS_MASK.bit_count() == N
+    for i in range(N):
+        assert CELL_BIT[i] == (1 << i)
+        assert PEER_MASK[i].bit_count() == 20
+        assert (PEER_MASK[i] & CELL_BIT[i]) == 0
+        for j in range(N):
+            assert bool(PEER_MASK[i] & CELL_BIT[j]) == (j in PEER_SET[i])

@@ -11,7 +11,7 @@ from tables import BIT, cell_name
 from techniques.tier1 import tier1_detectors
 from techniques.tier2 import TIER2_DETECTORS
 from techniques.tier3 import tier3_detectors
-from techniques.tier4 import TIER4_DETECTORS, build_aux_views
+from techniques.tier4 import build_aux_views, tier4_detectors
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +129,7 @@ def score_puzzle(
 
     t1_dets = tier1_detectors(cfg)
     t3_dets = tier3_detectors(cfg)
+    t4_dets = tier4_detectors(cfg)
     stalls = [0, 0, 0, 0, 0, 0]
     base_tier = 1
     mask = 0
@@ -158,9 +159,9 @@ def score_puzzle(
                 if step is not None:
                     break
 
-        if step is None and TIER4_DETECTORS:
-            aux = build_aux_views(board)
-            for det4 in TIER4_DETECTORS:
+        if step is None and t4_dets:
+            aux = build_aux_views(board, cfg)
+            for det4 in t4_dets:
                 step = det4(board, aux)
                 if step is not None:
                     break
