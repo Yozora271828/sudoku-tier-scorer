@@ -1,0 +1,3 @@
+golden/*.csv text eol=lf
+golden/*.json text eol=lf
+golden/*.sdkb binary

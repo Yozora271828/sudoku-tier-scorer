@@ -64,7 +64,28 @@ def _matches_mode_filter(clues: int, is_minimal: int, mode_filter: str) -> bool:
         return is_minimal == 1 and 22 <= clues <= 29
     if mode_filter == "B":
         return is_minimal == 0 and 32 <= clues <= 36
+    if mode_filter == "L":
+        return is_minimal == 1 and clues <= 21
     return False
+
+
+def _parse_upgrade_thresh(raw: str | None) -> tuple[int, int, int, int, int, int]:
+    if raw is None:
+        return ScorerConfig().upgrade_thresh
+    parts = [p.strip() for p in raw.split(",")]
+    if len(parts) != 3:
+        raise ValueError(
+            f"--upgrade-thresh must be 3 comma-separated positive ints (T2,T3,T4), got {raw!r}"
+        )
+    vals = []
+    for p in parts:
+        v = int(p)
+        if v < 1 or v > 0xFFFF:
+            raise ValueError(
+                f"--upgrade-thresh values must be in 1..65535, got {v}"
+            )
+        vals.append(v)
+    return (0, 0, vals[0], vals[1], vals[2], 0)
 
 
 def cmd_info(args: argparse.Namespace) -> int:
@@ -178,10 +199,17 @@ def cmd_score(args: argparse.Namespace) -> int:
         print("Error: --out / --in-place are only supported for .sdkb inputs.", file=sys.stderr)
         return 2
 
+    try:
+        upgrade_thresh = _parse_upgrade_thresh(args.upgrade_thresh)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
     cfg = ScorerConfig(
         allow_uniqueness=not args.no_uniqueness,
         hidden_single_first=args.hidden_single_first,
         max_aic_depth=args.max_aic_depth,
+        upgrade_thresh=upgrade_thresh,
         debug_verify_with_oracle=args.verify_oracle,
         record_trace=args.trace,
     )
@@ -349,9 +377,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_score.add_argument("--seed", type=int, default=1, help="Sampling seed")
     p_score.add_argument(
         "--mode-filter",
-        choices=("all", "A", "B"),
+        choices=("all", "A", "B", "L"),
         default="all",
-        help="Filter .sdkb records by source mode",
+        help="Filter .sdkb records by source mode (A=22-29 min, B=32-36 easy, L=<=21 min)",
+    )
+    p_score.add_argument(
+        "--upgrade-thresh",
+        default=None,
+        help="Override stall upgrade thresholds as T2,T3,T4 (e.g. 8,5,10)",
     )
     p_score.add_argument(
         "--hidden-single-first",

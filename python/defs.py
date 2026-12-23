@@ -106,7 +106,7 @@ class ScorerConfig:
     allow_uniqueness: bool = True
     hidden_single_first: bool = False
     max_aic_depth: int = 12
-    upgrade_thresh: tuple[int, int, int, int, int, int] = (0, 0, 8, 5, 3, 0)
+    upgrade_thresh: tuple[int, int, int, int, int, int] = (0, 0, 8, 5, 9, 0)
     debug_verify_with_oracle: bool = False
     record_trace: bool = False
 

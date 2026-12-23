@@ -20,6 +20,7 @@ from sdkb_io import (
     unpack_grid81,
     validate_file,
     write_payloads_inplace,
+    write_sdkb,
 )
 
 # Machine-verified test vectors from docs/SDKB_FORMAT.md §8 (Arto Inkala 2012)
@@ -174,3 +175,50 @@ def test_load_txt(tmp_path: Path) -> None:
     puzzles = load_txt(txt)
     assert len(puzzles) == 2
     assert puzzles[0] == puzzles[1] == parse_grid_str(VEC_PUZ_CANON)
+
+
+def test_write_sdkb_roundtrip_and_validation(tmp_path: Path) -> None:
+    src = tmp_path / "src.sdkb"
+    orig = VEC_SOL_HEADER + VEC_SOL_RECORD
+    src.write_bytes(orig)
+    rec = list(iter_records(src))[0]
+
+    # Set non-zero payload on a copy to verify zero_payload=True clears bytes [51..59]
+    dirty = tmp_path / "dirty.sdkb"
+    score_copy_out(src, dirty, lambda _r: (4, 4, 7, 0x00C0FFEE))
+    dirty_rec = list(iter_records(dirty))[0]
+    assert dirty_rec.payload == (4, 4, 7, 0x00C0FFEE)
+
+    out_zero = tmp_path / "out_zero.sdkb"
+    written = write_sdkb(out_zero, [dirty_rec], dedup_mode=0, flags=0x01, zero_payload=True)
+    assert written == 1
+    assert validate_file(out_zero) == []
+    out_bytes = out_zero.read_bytes()
+    assert len(out_bytes) == HEADER_SIZE + RECORD_SIZE
+    assert out_bytes[:HEADER_SIZE] == VEC_SOL_HEADER
+    assert (
+        out_bytes[HEADER_SIZE : HEADER_SIZE + PAYLOAD_OFFSET]
+        == VEC_SOL_RECORD[:PAYLOAD_OFFSET]
+    )
+    assert out_bytes[HEADER_SIZE + PAYLOAD_OFFSET :] == b"\x00" * 9
+
+    # Reject duplicate minlex_hash
+    with pytest.raises(SdkbFormatError, match="duplicate minlex_hash"):
+        write_sdkb(tmp_path / "dup.sdkb", [dirty_rec, dirty_rec], dedup_mode=0)
+
+    # Reject invalid dedup_mode
+    with pytest.raises(ValueError, match="Invalid dedup_mode"):
+        write_sdkb(tmp_path / "bad_mode.sdkb", [dirty_rec], dedup_mode=2)
+
+    # Reject invalid raw record size
+    bad_rec = type(dirty_rec)(
+        index=0,
+        cells=dirty_rec.cells,
+        minlex_hash=dirty_rec.minlex_hash,
+        clues=dirty_rec.clues,
+        is_minimal=dirty_rec.is_minimal,
+        payload=dirty_rec.payload,
+        raw=b"\x00" * 59,
+    )
+    with pytest.raises(SdkbFormatError, match="raw length"):
+        write_sdkb(tmp_path / "bad_len.sdkb", [bad_rec], dedup_mode=0)

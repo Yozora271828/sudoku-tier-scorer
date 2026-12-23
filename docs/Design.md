@@ -1,6 +1,6 @@
 # Sudoku Tier-Based Difficulty Scorer — Technical Design & Implementation Plan
 
-> **Document Version:** 1.2  
+> **Document Version:** 1.3  
 > **Workflow:** Python Prototype & Validation → C++20 Production Port → Google Colab Batch Execution  
 > **Target Protocol:** `.sdkb` v1 (60-byte `PuzzleRecord`, read-only bytes `0..50`, writable scorer payload bytes `51..59`)
 
@@ -109,20 +109,20 @@ flowchart TD
 - **Granularity:** One logical pattern discovery = **1 stall**, regardless of whether that pattern eliminates 1 candidate or 6 candidates simultaneously.
 - **Per-Tier Bucketing:** Maintain `uint16_t stalls[6] = {0}` (indexed `1..5`) rather than a single flat counter, preventing low-tier stalls from distorting high-tier classification.
 
-### 3.2 Upgrade Guardrails (Provisional Rules)
+### 3.2 Upgrade Guardrails (Calibrated in Phase 4)
 
 To prevent tier inversion (e.g., a puzzle with many Tier 2 pairs jumping straight to Tier 4), apply three strict guardrails:
 
 1. **Single-Step Upgrade Cap:** A puzzle may upgrade by **at most +1 tier** above its `base_tier` (`final_tier <= min(5, base_tier + 1)`).
 2. **Top-Tier Bucket Only:** Only evaluate `stalls[base_tier]` against the upgrade threshold. Lower-tier stalls do not accumulate toward upgrading a higher `base_tier`.
-3. **Provisional Thresholds (Tunable Post-Hoc):**
+3. **Calibrated Thresholds `(0, 0, 8, 5, 9, 0)` (Validated on 5,000 Stratified Puzzles, Tunable Post-Hoc):**
 
-| `base_tier` | Condition to Upgrade | Resulting `final_tier` | Rationale |
+| `base_tier` | Condition to Upgrade | Resulting `final_tier` | Calibration Rationale (5k Stratified Run) |
 | :--- | :--- | :--- | :--- |
 | **Tier 1** | Never upgrades | **1** | Pure singles puzzles remain Easy regardless of empty cell count. |
-| **Tier 2** | `stalls[2] >= 8` | **3** | Heavy density of medium-tier eliminations creates sustained cognitive load. |
-| **Tier 3** | `stalls[3] >= 5` | **4** | Repeated cross-unit pattern hunting rivals single-chain Unfair puzzles. |
-| **Tier 4** | `stalls[4] >= 3` | **5** | Multiple dynamic chains / ALS steps push difficulty into Extreme territory. |
+| **Tier 2** | `stalls[2] >= 8` | **3** | Upgrades ~8.8% of Mode A / ~15.3% of 17-clue Tier 2 puzzles (near p90). |
+| **Tier 3** | `stalls[3] >= 5` | **4** | Upgrades ~6.3% of Mode A / ~1.1% of 17-clue Tier 3 puzzles (near p95). |
+| **Tier 4** | `stalls[4] >= 9` | **5** | Raised from provisional `3` (which upgraded 53.4% of Mode A T4 and inverted T4<T5) to `9`, yielding 14.7% Mode A / 7.3% 17-clue upgrades and a monotonic 105k projected tail (`T1 49.5% / T2 22.2% / T3 16.1% / T4 9.3% / T5 2.9%`). |
 | **Tier 5** | Cutoff triggered | **5** | Unsolved after exhausting Tiers 1–4 (requires Forcing Chains / guessing). |
 
 > **Why thresholds are cheap to tune later:** Because we store `base_tier` and `stalls[base_tier]` directly inside the `.sdkb` 9-byte payload (and full `stalls[2..4]` in the companion CSV), adjusting thresholds later requires a 1-second Python script—not a full C++ re-run.
@@ -205,6 +205,12 @@ record_idx,minlex_hash,clues,is_minimal,base_tier,final_tier,stalls_t2,stalls_t3
 - `cands_removed`: candidates removed by Tier 2–4 eliminations only (excludes peer clearing after digit placements).
 - `elapsed_us`: wall-clock scoring time in microseconds (excluded from determinism/parity checks).
 
+For the frozen C++20 parity contract (`golden/golden_2000_expected.csv`), `elapsed_us` is omitted to produce a deterministic 14-column LF-only CSV:
+```csv
+record_idx,minlex_hash,clues,is_minimal,base_tier,final_tier,stalls_t2,stalls_t3,stalls_t4,total_steps,fill_steps,elim_steps,cands_removed,technique_mask_hex
+```
+Cross-platform SHA-256 consistency is enforced via root `.gitattributes` (`golden/*.csv` and `golden/*.json` as `text eol=lf`; `golden/*.sdkb` as `binary`).
+
 ### 5.3 Core In-Memory Data Structures
 
 - **`Board` / `BitBoard` (250 bytes in C++, stack-copyable):**
@@ -220,7 +226,7 @@ record_idx,minlex_hash,clues,is_minimal,base_tier,final_tier,stalls_t2,stalls_t3
   - `bool allow_uniqueness = true`
   - `bool hidden_single_first = false` (default: Naked Single before Hidden Single)
   - `uint8_t max_aic_depth = 12`
-  - `uint16_t upgrade_thresh[6] = {0, 0, 8, 5, 3, 0}`
+  - `uint16_t upgrade_thresh[6] = {0, 0, 8, 5, 9, 0}`
   - `bool debug_verify_with_oracle = false`
 
 ---
@@ -229,10 +235,15 @@ record_idx,minlex_hash,clues,is_minimal,base_tier,final_tier,stalls_t2,stalls_t3
 
 ```text
 sudoku-tier-scorer/
+├── .gitattributes                 # Pins golden/ CSV/JSON to LF and .sdkb to binary
 ├── README.md                      # Project overview, quickstart & CLI usage
 ├── docs/
 │   ├── Design.md                  # This design & implementation plan
 │   └── SDKB_FORMAT.md             # Frozen .sdkb v1 binary contract
+├── golden/                        # Frozen Stage A -> Stage B parity contract
+│   ├── golden_2000.sdkb           # 2,000 dedup_mode=0 unscored puzzles (120,032 B)
+│   ├── golden_2000_expected.csv   # 14-column deterministic LF expected outputs
+│   └── golden_2000.meta.json      # Frozen ScorerConfig, SHA-256 digests & counts
 ├── data/                          # Git-ignored local .sdkb shards for testing
 ├── out/                           # Git-ignored scored outputs & CSV reports
 ├── python/                        # Stage A: Python prototype & calibration suite
@@ -248,6 +259,7 @@ sudoku-tier-scorer/
 │   │   ├── tier3.py               # UR 1/2/4, Quads, Fish, Short Chains, Wings
 │   │   └── tier4.py               # Unified Strong/Weak Graph BFS (X/XY/AIC) + ALS-XZ
 │   ├── scorer.py                  # Greedy Reset Loop, stall bucketing, upgrade rule
+│   ├── calibrate.py               # Phase 4: sample-run, analyze & freeze-golden
 │   ├── cli.py                     # CLI: info, selfcheck, score (.txt/.sdkb) & CSV export
 │   └── tests/
 │       ├── test_tables.py         # Topology table invariants
@@ -255,6 +267,7 @@ sudoku-tier-scorer/
 │       ├── test_sdkb_io.py        # .sdkb v1 test vectors & round-trip tests
 │       ├── test_techniques.py     # Unit tests per technique
 │       ├── test_scorer.py         # Greedy loop, upgrade rules & determinism tests
+│       ├── test_golden_parity.py  # golden_2000 integrity, SHA-256 & full parity tests
 │       └── test_oracle_fuzz.py    # Oracle verification on real shards (zero false elims)
 ├── cpp/                           # Stage B: High-performance C++20 production engine
 │   ├── CMakeLists.txt

@@ -13,8 +13,9 @@ An offline human-logic Sudoku difficulty scorer built for the frozen [`.sdkb` v1
 
 ## Documentation
 
-- [docs/Design.md](docs/Design.md) — Full technical design (v1.2), technique catalogue, canonical scan orders, and 8-phase construction plan.
+- [docs/Design.md](docs/Design.md) — Full technical design (v1.3), technique catalogue, canonical scan orders, calibrated upgrade thresholds `(8, 5, 9)`, and 8-phase construction plan.
 - [docs/SDKB_FORMAT.md](docs/SDKB_FORMAT.md) — Frozen `.sdkb` v1 binary protocol specification and test vectors.
+- [golden/](golden/) — Frozen 2,000-puzzle `dedup_mode = 0` C++20 parity contract (`golden_2000.sdkb`, `golden_2000_expected.csv`, `golden_2000.meta.json`).
 
 ## Implemented Techniques (Phases 0–3, MVP Complete)
 
@@ -37,27 +38,45 @@ An offline human-logic Sudoku difficulty scorer built for the frozen [`.sdkb` v1
 | `54..55` | `uint16` LE | `decayed_sum` | `stalls[base_tier]` (top-tier stall count) |
 | `56..59` | `uint32` LE | `technique_mask` | 32-bit bitmask of triggered technique families |
 
+## Calibrated Stall-Count Upgrade Thresholds (Phase 4)
+
+A puzzle upgrades by at most **+1 tier** when `stalls[base_tier] >= upgrade_thresh[base_tier]` (Tier 1 never upgrades; Tier 5 stays 5). Calibrated on a 5,000-puzzle stratified `dedup_mode = 0` sample (`upgrade_thresh = (0, 0, 8, 5, 9, 0)`):
+
+| `base_tier` | Threshold | Upgrades To | Mode A Upgrade Rate | 17-Clue Upgrade Rate |
+| :---: | :---: | :---: | :---: | :---: |
+| **Tier 2** | `>= 8` | Tier 3 | `8.8%` | `15.3%` |
+| **Tier 3** | `>= 5` | Tier 4 | `6.3%` | `1.1%` |
+| **Tier 4** | `>= 9` | Tier 5 | `14.7%` | `7.3%` |
+
+105k full-bank weighted projection (`Low-Clue 46,301 / Mode A 46,957 / Mode B 11,742`): **`T1: 49.5% | T2: 22.2% | T3: 16.1% | T4: 9.3% | T5: 2.9%`**.
+
 ## Repository Layout
 
 ```text
 sudoku-tier-scorer/
+├── .gitattributes             # Pins golden/ CSV/JSON to LF and .sdkb to binary
 ├── README.md
 ├── docs/
-│   ├── Design.md              # Technical design blueprint (v1.2)
+│   ├── Design.md              # Technical design blueprint (v1.3)
 │   └── SDKB_FORMAT.md         # Frozen .sdkb v1 specification
+├── golden/                    # Frozen Stage A -> Stage B parity contract
+│   ├── golden_2000.sdkb       # 2,000 dedup_mode=0 unscored puzzles (120,032 B)
+│   ├── golden_2000_expected.csv # 14-column deterministic LF expected outputs
+│   └── golden_2000.meta.json  # Frozen ScorerConfig, SHA-256 digests & counts
 ├── python/                    # Stage A: Python prototype & calibration suite
 │   ├── defs.py                # Tech bit enum, Step, ScorerConfig, ScoreResult
 │   ├── tables.py              # Units (27), peers (20/cell), box-line (54), UR_RECTS (486), 81-bit peer masks
 │   ├── board.py               # 9-bit BitBoard + NS/HS-propagating MRV unique-solution oracle
-│   ├── sdkb_io.py             # .sdkb v1 reader/validator/writer + .txt loader
+│   ├── sdkb_io.py             # .sdkb v1 reader/validator/writer + write_sdkb + .txt loader
 │   ├── techniques/
 │   │   ├── tier1.py           # Full House, Naked Single, Hidden Single
 │   │   ├── tier2.py           # Pointing, Box/Line, Naked/Hidden Pair & Triple
 │   │   ├── tier3.py           # Fish, Short Chains, Wings, UR (1/2/4), Quads
 │   │   └── tier4.py           # Lazy LinkGraph BFS (X/XY/AIC) + Singly/Doubly-Linked ALS-XZ
 │   ├── scorer.py              # Greedy reset loop, stall bucketing, upgrade rule
+│   ├── calibrate.py           # Phase 4: sample-run, analyze & freeze-golden
 │   ├── cli.py                 # CLI: info, selfcheck, score
-│   └── tests/                 # Unit tests & oracle fuzz tests (55 tests)
+│   └── tests/                 # Unit, golden parity & oracle fuzz tests (59 tests)
 ├── data/                      # Local .sdkb test shards (git-ignored)
 └── out/                       # Scored shards & companion CSVs (git-ignored)
 ```
@@ -72,11 +91,11 @@ Runtime code uses **Python 3.11+ standard library only** (`pytest` is the only d
 # Install dev test runner
 python -m pip install -r python/requirements-dev.txt
 
-# Run fast unit tests (52 tests)
+# Run fast unit & golden smoke tests (55 tests)
 cd python
 python -m pytest -q -m "not slow"
 
-# Run full suite including 5,500-puzzle cumulative oracle fuzzing on local shards in ../data/ (55 tests)
+# Run full suite including golden_2000 full parity & 5,500-puzzle oracle fuzzing (59 tests)
 python -m pytest -q
 ```
 
@@ -98,8 +117,13 @@ python cli.py score ..\data\phase2_bank_002.sdkb --mode-filter A --sample 1000 -
 python cli.py score ..\data\royle17_puzzle_dedup.sdkb --sample 1000 --seed 1 --verify-oracle --tech-stats --out ..\out\p2_royle17_1000.sdkb
 
 # Print human-readable Tier 2+ step trace for a .txt puzzle file
-# (supports --trace-all, --no-uniqueness, --hidden-single-first, --max-aic-depth)
+# (supports --trace-all, --no-uniqueness, --hidden-single-first, --max-aic-depth, --upgrade-thresh, --mode-filter L)
 python cli.py score sample.txt --trace --verify-oracle
+
+# Phase 4 calibration & golden parity dataset workflow
+python calibrate.py sample-run --out-csv ..\out\p4_calibration_5000.csv --seed 42
+python calibrate.py analyze ..\out\p4_calibration_5000.csv
+python calibrate.py freeze-golden --calibration-csv ..\out\p4_calibration_5000.csv --out-dir ..\golden --seed 42
 ```
 
 ## Roadmap
@@ -108,6 +132,6 @@ python cli.py score sample.txt --trace --verify-oracle
 - [x] **Phase 1:** Tier 1 (Fast Path), Tier 2 (Single-Unit Eliminations), Greedy Reset Loop, CLI `score`
 - [x] **Phase 2:** Tier 3 fixed cross-unit patterns (X-Wing, Skyscraper, 2-String Kite, Empty Rectangle, XY/W/XYZ-Wing, Swordfish, UR 1/2/4, Naked/Hidden Quads) — verified with 0 oracle failures across 2,000+ Mode A & Royle 17 puzzles
 - [x] **Phase 3:** Tier 4 unified strong/weak link BFS (`X-Chain`, `XY-Chain`, `AIC`) & singly/doubly-linked `ALS-XZ` + Tier 5 cutoff — verified with 0 oracle failures across 3,000 stratified puzzles (Mode B, Mode A, Royle 17)
-- [ ] **Phase 4:** Stratified calibration, threshold tuning & `golden_2000` parity dataset freeze
+- [x] **Phase 4:** Stratified 5,000-puzzle calibration (`upgrade_thresh=(0, 0, 8, 5, 9, 0)`), threshold sweep, and frozen `golden_2000` parity contract (`dedup_mode = 0`, two-run identical SHA-256)
 - [ ] **Phase 5–6:** C++20 zero-allocation port, multithreading & 100% bit-exact parity gate
 - [ ] **Phase 7:** Google Colab High-RAM CPU sharded batch scoring & local verification

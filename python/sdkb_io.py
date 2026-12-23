@@ -293,6 +293,57 @@ def score_copy_out(
     return hdr.record_count
 
 
+def write_sdkb(
+    out_path: str | os.PathLike[str],
+    records: Sequence[PuzzleRecord],
+    *,
+    dedup_mode: int = 0,
+    flags: int = 0x01,
+    zero_payload: bool = True,
+) -> int:
+    """Write a validated .sdkb v1 shard atomically from PuzzleRecord entries.
+
+    Preserves each record's generator-owned bytes [0..50] verbatim, verifies
+    unique minlex_hash across all written records, and optionally zeroes bytes [51..59].
+    """
+    if dedup_mode not in (0, 1):
+        raise ValueError(f"Invalid dedup_mode: {dedup_mode} (expected 0 or 1)")
+    if not (0 <= flags <= 0xFF):
+        raise ValueError(f"flags out of uint8 range: {flags}")
+
+    seen_hashes: set[int] = set()
+    for idx, rec in enumerate(records):
+        if len(rec.raw) != RECORD_SIZE:
+            raise SdkbFormatError(
+                f"Record {idx}: raw length must be {RECORD_SIZE}, got {len(rec.raw)}"
+            )
+        if rec.minlex_hash in seen_hashes:
+            raise SdkbFormatError(
+                f"Record {idx}: duplicate minlex_hash {rec.minlex_hash:#018x}"
+            )
+        seen_hashes.add(rec.minlex_hash)
+
+    dst = Path(out_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dst.with_name(dst.name + ".tmp")
+
+    hdr_bytes = struct.pack(
+        HEADER_FMT, MAGIC, VERSION, dedup_mode, flags, len(records), b"\x00" * 16
+    )
+    zero_bytes = b"\x00" * PAYLOAD_SIZE
+    with tmp_path.open("wb") as fout:
+        fout.write(hdr_bytes)
+        for rec in records:
+            if zero_payload:
+                fout.write(rec.raw[:PAYLOAD_OFFSET])
+                fout.write(zero_bytes)
+            else:
+                fout.write(rec.raw)
+
+    os.replace(tmp_path, dst)
+    return len(records)
+
+
 def parse_grid_str(text: str) -> list[int]:
     """Parse an 81-cell Sudoku string ('.', '0', '-' = empty; whitespace ignored)."""
     cells: list[int] = []

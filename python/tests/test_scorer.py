@@ -48,7 +48,8 @@ INKALA_2012 = (
 
 
 def test_upgrade_guardrails_table() -> None:
-    th = (0, 0, 8, 5, 3, 0)
+    th = (0, 0, 8, 5, 9, 0)
+    assert ScorerConfig().upgrade_thresh == th
     # Tier 1 never upgrades even with arbitrary stalls
     assert apply_upgrade(1, (0, 99, 0, 0, 0, 0), th) == 1
     # Tier 2 threshold = 8 -> upgrades to 3 (never 4)
@@ -58,9 +59,9 @@ def test_upgrade_guardrails_table() -> None:
     # Tier 3 threshold = 5 -> ignores lower-tier stalls[2]
     assert apply_upgrade(3, (0, 0, 20, 4, 0, 0), th) == 3
     assert apply_upgrade(3, (0, 0, 0, 5, 0, 0), th) == 4
-    # Tier 4 threshold = 3 -> upgrades to 5
-    assert apply_upgrade(4, (0, 0, 20, 10, 2, 0), th) == 4
-    assert apply_upgrade(4, (0, 0, 0, 0, 3, 0), th) == 5
+    # Tier 4 threshold = 9 -> upgrades to 5
+    assert apply_upgrade(4, (0, 0, 20, 10, 8, 0), th) == 4
+    assert apply_upgrade(4, (0, 0, 0, 0, 9, 0), th) == 5
     # Tier 5 stays 5
     assert apply_upgrade(5, (0, 0, 0, 0, 0, 1), th) == 5
 
