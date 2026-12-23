@@ -1,0 +1,13 @@
+# Local data and outputs
+data/
+out/
+*.tmp
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# C++ (later phases)
+cpp/build/
