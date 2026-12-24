@@ -5,7 +5,7 @@ if(POLICY CMP0141)
         set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
     endif()
 endif()
-project(sudoku_tier_scorer VERSION 0.5.0 LANGUAGES CXX)
+project(sudoku_tier_scorer VERSION 0.6.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,12 +15,15 @@ option(SCORER_DEBUG_ORACLE "Force-enable unique-solution oracle checks on every 
 option(SCORER_NATIVE_ARCH "Enable host-specific SIMD/BMI instructions (-march=native or /arch:AVX2)" OFF)
 option(SCORER_BUILD_TESTS "Build C++ unit and parity tests" ON)
 
+find_package(Threads REQUIRED)
+
 add_library(sudoku_scorer_lib STATIC
     src/core/solver.cpp
     src/storage/sdkb.cpp
     src/scorer/tier1.cpp
     src/scorer/tier2.cpp
     src/scorer/tier3.cpp
+    src/scorer/tier4.cpp
     src/scorer/engine.cpp
 )
 
@@ -28,6 +31,7 @@ target_include_directories(sudoku_scorer_lib
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+target_link_libraries(sudoku_scorer_lib PUBLIC Threads::Threads)
 
 if(SCORER_DEBUG_ORACLE)
     target_compile_definitions(sudoku_scorer_lib PUBLIC SCORER_DEBUG_ORACLE=1)
@@ -82,10 +86,10 @@ if(SCORER_BUILD_TESTS)
 
     scorer_add_test(test_parity tests/test_parity.cpp)
     add_test(
-        NAME golden_parity_t1_t3
+        NAME golden_parity
         COMMAND test_parity
             "${CMAKE_CURRENT_SOURCE_DIR}/../golden/golden_2000.sdkb"
             "${CMAKE_CURRENT_SOURCE_DIR}/../golden/golden_2000_expected.csv"
-            3
+            5
     )
 endif()

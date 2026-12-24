@@ -1,4 +1,5 @@
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -7,6 +8,7 @@
 #include <iostream>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -36,6 +38,14 @@ std::string format_hex32(uint32_t v) {
     std::ostringstream oss;
     oss << std::hex << std::nouppercase << std::setfill('0') << std::setw(8) << v;
     return oss.str();
+}
+
+unsigned parse_nonneg_uint(std::string_view raw, std::string_view flag) {
+    int v = std::stoi(std::string(raw));
+    if (v < 0) {
+        throw std::invalid_argument(std::string(flag) + " must be >= 0");
+    }
+    return static_cast<unsigned>(v);
 }
 
 std::array<uint16_t, 6> parse_upgrade_thresh(std::string_view raw) {
@@ -68,17 +78,19 @@ void print_usage() {
         << "Usage:\n"
         << "  sudoku-scorer info <file.sdkb>\n"
         << "  sudoku-scorer score <input.sdkb|.txt> [options]\n"
-        << "      --out <path>             Atomic copy-out .sdkb path\n"
-        << "      --in-place               Update .sdkb payload bytes [51..59] in-place\n"
-        << "      --csv-out <path>         Companion analytics CSV path\n"
-        << "      --verify-oracle          Assert unique-solution oracle on every step\n"
-        << "      --hidden-single-first    Scan Hidden Single before Naked Single\n"
-        << "      --no-uniqueness          Disable Unique Rectangle / Loop detectors\n"
+        << "      --out <path>              Atomic copy-out .sdkb path\n"
+        << "      --in-place                Update .sdkb payload bytes [51..59] in-place\n"
+        << "      --csv-out <path>          Companion analytics CSV path\n"
+        << "      --threads <N>             Worker thread count (0 = auto, default: 0)\n"
+        << "      --verify-oracle           Assert unique-solution oracle on every step\n"
+        << "      --hidden-single-first     Scan Hidden Single before Naked Single\n"
+        << "      --no-uniqueness           Disable Unique Rectangle / Loop detectors\n"
+        << "      --max-aic-depth <N>       Max Tier 4 chain link depth (default: 12)\n"
         << "      --upgrade-thresh T2,T3,T4 Override upgrade thresholds (default: 8,5,9)\n"
-        << "      --tech-stats             Print per-technique hit counts\n"
-        << "      --trace                  Print Tier 2+ step trace\n"
-        << "      --trace-all              Also print Tier 1 placements when --trace is set\n"
-        << "  sudoku-scorer verify-parity <golden.sdkb> <expected.csv> [--max-base-tier N] [--verify-oracle]\n";
+        << "      --tech-stats              Print per-technique hit counts\n"
+        << "      --trace                   Print Tier 2+ step trace\n"
+        << "      --trace-all               Also print Tier 1 placements when --trace is set\n"
+        << "  sudoku-scorer verify-parity <golden.sdkb> <expected.csv> [--max-base-tier N] [--threads N] [--verify-oracle]\n";
 }
 
 int cmd_info(const std::filesystem::path& path) {
@@ -141,6 +153,7 @@ int cmd_score(int argc, char** argv) {
     bool in_place = false;
     bool tech_stats = false;
     bool trace_all = false;
+    unsigned requested_threads = 0;
     ScorerConfig cfg{};
 
     for (int i = 3; i < argc; ++i) {
@@ -151,12 +164,20 @@ int cmd_score(int argc, char** argv) {
             in_place = true;
         } else if (arg == "--csv-out" && i + 1 < argc) {
             csv_out_path = argv[++i];
+        } else if (arg == "--threads" && i + 1 < argc) {
+            requested_threads = parse_nonneg_uint(argv[++i], "--threads");
         } else if (arg == "--verify-oracle") {
             cfg.debug_verify_with_oracle = true;
         } else if (arg == "--hidden-single-first") {
             cfg.hidden_single_first = true;
         } else if (arg == "--no-uniqueness") {
             cfg.allow_uniqueness = false;
+        } else if (arg == "--max-aic-depth" && i + 1 < argc) {
+            unsigned d = parse_nonneg_uint(argv[++i], "--max-aic-depth");
+            if (d < 1 || d > 255) {
+                throw std::invalid_argument("--max-aic-depth must be in 1..255");
+            }
+            cfg.max_aic_depth = static_cast<uint8_t>(d);
         } else if (arg == "--upgrade-thresh" && i + 1 < argc) {
             cfg.upgrade_thresh = parse_upgrade_thresh(argv[++i]);
         } else if (arg == "--tech-stats") {
@@ -184,32 +205,42 @@ int cmd_score(int argc, char** argv) {
         return 2;
     }
 
-    struct WorkItem {
+    struct WorkMeta {
         uint64_t idx;
-        std::array<uint8_t, kCells> cells;
         uint64_t minlex_hash;
         uint8_t clues;
         uint8_t is_minimal;
     };
 
-    std::vector<WorkItem> items;
+    std::vector<WorkMeta> metas;
+    std::vector<std::array<uint8_t, kCells>> grids;
     if (is_sdkb) {
         auto records = read_records(in_path);
-        items.reserve(records.size());
+        metas.reserve(records.size());
+        grids.reserve(records.size());
         for (const auto& rec : records) {
-            items.push_back({rec.index, rec.cells, rec.minlex_hash, rec.clues, rec.is_minimal});
+            metas.push_back({rec.index, rec.minlex_hash, rec.clues, rec.is_minimal});
+            grids.push_back(rec.cells);
         }
     } else {
-        auto grids = load_txt(in_path);
-        items.reserve(grids.size());
+        grids = load_txt(in_path);
+        metas.reserve(grids.size());
         for (uint64_t i = 0; i < grids.size(); ++i) {
             uint8_t clues = 0;
             for (uint8_t v : grids[static_cast<std::size_t>(i)]) {
                 if (v != 0) ++clues;
             }
-            items.push_back({i, grids[static_cast<std::size_t>(i)], 0, clues, 0});
+            metas.push_back({i, 0, clues, 0});
         }
     }
+
+    const unsigned used_threads = resolve_thread_count(requested_threads);
+    const auto wall_t0 = std::chrono::steady_clock::now();
+    const auto batch = score_batch(grids, cfg, requested_threads);
+    const auto wall_t1 = std::chrono::steady_clock::now();
+    const double wall_ms =
+        static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(wall_t1 - wall_t0).count()) /
+        1e6;
 
     std::ofstream csv_out;
     if (!csv_out_path.empty()) {
@@ -230,21 +261,18 @@ int cmd_score(int argc, char** argv) {
     std::array<uint64_t, 6> final_hist{};
     std::array<uint64_t, 32> tech_hits{};
     std::vector<Payload> out_payloads;
-    out_payloads.reserve(items.size());
+    out_payloads.reserve(grids.size());
     std::vector<std::pair<uint64_t, Payload>> inplace_updates;
-    if (in_place) inplace_updates.reserve(items.size());
+    if (in_place) inplace_updates.reserve(grids.size());
 
     uint64_t invalid_count = 0;
-    uint64_t total_ns = 0;
+    uint64_t total_cpu_us = 0;
 
-    for (const auto& it : items) {
-        const auto t0 = std::chrono::steady_clock::now();
-        const ScoreResult res = score_puzzle(it.cells, cfg);
-        const auto t1 = std::chrono::steady_clock::now();
-        const uint64_t elapsed_ns = static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
-        const uint64_t elapsed_us = elapsed_ns / 1000;
-        total_ns += elapsed_ns;
+    for (std::size_t i = 0; i < grids.size(); ++i) {
+        const auto& meta = metas[i];
+        const auto& res = batch[i].result;
+        const uint64_t elapsed_us = batch[i].elapsed_us;
+        total_cpu_us += elapsed_us;
 
         if (res.invalid) ++invalid_count;
         if (res.base_tier < 6) ++base_hist[res.base_tier];
@@ -257,11 +285,11 @@ int cmd_score(int argc, char** argv) {
 
         const Payload pl = res.payload();
         out_payloads.push_back(pl);
-        if (in_place) inplace_updates.emplace_back(it.idx, pl);
+        if (in_place) inplace_updates.emplace_back(meta.idx, pl);
 
         if (csv_out) {
-            csv_out << it.idx << ',' << format_hex64(it.minlex_hash) << ','
-                    << static_cast<int>(it.clues) << ',' << static_cast<int>(it.is_minimal) << ','
+            csv_out << meta.idx << ',' << format_hex64(meta.minlex_hash) << ','
+                    << static_cast<int>(meta.clues) << ',' << static_cast<int>(meta.is_minimal) << ','
                     << static_cast<int>(res.base_tier) << ',' << static_cast<int>(res.final_tier) << ','
                     << res.stalls[2] << ',' << res.stalls[3] << ',' << res.stalls[4] << ','
                     << res.total_steps() << ',' << res.fill_steps << ',' << res.elim_steps << ','
@@ -270,7 +298,7 @@ int cmd_score(int argc, char** argv) {
         }
 
         if (cfg.record_trace) {
-            std::cout << "=== Record #" << it.idx << " (clues=" << static_cast<int>(it.clues)
+            std::cout << "=== Record #" << meta.idx << " (clues=" << static_cast<int>(meta.clues)
                       << ", base=T" << static_cast<int>(res.base_tier)
                       << ", final=T" << static_cast<int>(res.final_tier)
                       << ", stalls=(" << res.stalls[2] << "," << res.stalls[3] << ","
@@ -293,14 +321,22 @@ int cmd_score(int argc, char** argv) {
         write_payloads_inplace(in_path, inplace_updates);
     }
 
-    const double mean_us = items.empty()
-                               ? 0.0
-                               : (static_cast<double>(total_ns) / 1000.0) / static_cast<double>(items.size());
+    const double mean_cpu_us = grids.empty()
+                                   ? 0.0
+                                   : static_cast<double>(total_cpu_us) / static_cast<double>(grids.size());
+    const double eff_wall_us = grids.empty()
+                                   ? 0.0
+                                   : (wall_ms * 1000.0) / static_cast<double>(grids.size());
+    const double throughput = (wall_ms > 0.0) ? (static_cast<double>(grids.size()) / (wall_ms / 1000.0)) : 0.0;
 
-    std::cout << "Scored       : " << items.size() << " puzzles from " << in_path.string() << "\n";
+    std::cout << "Scored       : " << grids.size() << " puzzles from " << in_path.string() << "\n";
+    std::cout << "Threads      : " << used_threads << "\n";
     std::cout << "Oracle mode  : " << (cfg.debug_verify_with_oracle ? "ON (0 failures)" : "OFF") << "\n";
     std::cout << "Invalid      : " << invalid_count << "\n";
-    std::cout << "Mean time    : " << std::fixed << std::setprecision(1) << mean_us << " us/puzzle\n";
+    std::cout << "Wall time    : " << std::fixed << std::setprecision(1) << wall_ms << " ms ("
+              << eff_wall_us << " us/puzzle eff, " << std::setprecision(0) << throughput
+              << " puzzles/s)\n";
+    std::cout << "Mean CPU     : " << std::fixed << std::setprecision(1) << mean_cpu_us << " us/puzzle\n";
     std::cout << "Base tier    : {";
     bool first = true;
     for (int t = 0; t <= 5; ++t) {
@@ -404,12 +440,15 @@ int cmd_verify_parity(int argc, char** argv) {
     const std::filesystem::path sdkb_path = argv[2];
     const std::filesystem::path csv_path = argv[3];
     int max_base_tier = 5;
+    unsigned requested_threads = 0;
     bool verify_oracle = false;
 
     for (int i = 4; i < argc; ++i) {
         std::string_view arg = argv[i];
         if (arg == "--max-base-tier" && i + 1 < argc) {
             max_base_tier = std::stoi(argv[++i]);
+        } else if (arg == "--threads" && i + 1 < argc) {
+            requested_threads = parse_nonneg_uint(argv[++i], "--threads");
         } else if (arg == "--verify-oracle") {
             verify_oracle = true;
         } else {
@@ -426,28 +465,35 @@ int cmd_verify_parity(int argc, char** argv) {
         return 1;
     }
 
+    std::vector<std::array<uint8_t, kCells>> grids;
+    grids.reserve(records.size());
+    for (const auto& rec : records) grids.push_back(rec.cells);
+
     ScorerConfig cfg{};
     cfg.debug_verify_with_oracle = verify_oracle;
 
+    const unsigned used_threads = resolve_thread_count(requested_threads);
+    const auto wall_t0 = std::chrono::steady_clock::now();
+    const auto batch = score_batch(grids, cfg, requested_threads);
+    const auto wall_t1 = std::chrono::steady_clock::now();
+    const double wall_ms =
+        static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(wall_t1 - wall_t0).count()) /
+        1e6;
+
     uint64_t checked = 0;
     uint64_t mismatches = 0;
-    uint64_t total_ns_checked = 0;
-    uint64_t total_ns_all = 0;
+    uint64_t total_cpu_checked_us = 0;
+    uint64_t total_cpu_all_us = 0;
 
     for (std::size_t i = 0; i < records.size(); ++i) {
         const auto& rec = records[i];
         const auto& exp = expected[i];
-
-        const auto t0 = std::chrono::steady_clock::now();
-        const ScoreResult res = score_puzzle(rec.cells, cfg);
-        const auto t1 = std::chrono::steady_clock::now();
-        const uint64_t ns = static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
-        total_ns_all += ns;
+        const auto& res = batch[i].result;
+        total_cpu_all_us += batch[i].elapsed_us;
 
         if (exp.base_tier > max_base_tier) continue;
         ++checked;
-        total_ns_checked += ns;
+        total_cpu_checked_us += batch[i].elapsed_us;
 
         const std::string got_hash = format_hex64(rec.minlex_hash);
         const std::string got_mask = format_hex32(res.technique_mask);
@@ -486,21 +532,27 @@ int cmd_verify_parity(int argc, char** argv) {
         }
     }
 
-    const double mean_checked_us = checked
-                                       ? (static_cast<double>(total_ns_checked) / 1000.0) / static_cast<double>(checked)
-                                       : 0.0;
-    const double mean_all_us = records.empty()
-                                   ? 0.0
-                                   : (static_cast<double>(total_ns_all) / 1000.0) / static_cast<double>(records.size());
+    const double mean_checked_us =
+        checked ? (static_cast<double>(total_cpu_checked_us) / static_cast<double>(checked)) : 0.0;
+    const double mean_all_us =
+        records.empty() ? 0.0 : (static_cast<double>(total_cpu_all_us) / static_cast<double>(records.size()));
+    const double eff_wall_us =
+        records.empty() ? 0.0 : ((wall_ms * 1000.0) / static_cast<double>(records.size()));
+    const double throughput =
+        (wall_ms > 0.0) ? (static_cast<double>(records.size()) / (wall_ms / 1000.0)) : 0.0;
 
     std::cout << "Parity check : " << (checked - mismatches) << "/" << checked
               << " exact matches (max_base_tier=" << max_base_tier << ")\n";
+    std::cout << "Threads      : " << used_threads << "\n";
     std::cout << "Oracle check : "
               << (verify_oracle ? "PASS (" + std::to_string(records.size()) + "/" +
                                       std::to_string(records.size()) + " zero violations)"
                                 : "OFF")
               << "\n";
-    std::cout << "Mean latency : " << std::fixed << std::setprecision(1) << mean_checked_us
+    std::cout << "Wall time    : " << std::fixed << std::setprecision(1) << wall_ms << " ms ("
+              << eff_wall_us << " us/puzzle eff, " << std::setprecision(0) << throughput
+              << " puzzles/s)\n";
+    std::cout << "Mean CPU     : " << std::fixed << std::setprecision(1) << mean_checked_us
               << " us/puzzle (checked), " << mean_all_us << " us/puzzle (all " << records.size() << ")\n";
     return mismatches == 0 ? 0 : 1;
 }

@@ -75,11 +75,57 @@ sudoku-tier-scorer/
 │   ├── calibrate.py           # Phase 4: sample-run, analyze & freeze-golden
 │   ├── cli.py                 # CLI: info, selfcheck, score
 │   └── tests/                 # Unit, golden parity & oracle fuzz tests (72 tests)
+├── cpp/                       # Stage B: Zero-allocation multi-threaded C++20 engine
+│   ├── CMakeLists.txt         # C++20 build (SCORER_DEBUG_ORACLE, SCORER_NATIVE_ARCH, Threads)
+│   ├── include/
+│   │   ├── core/              # cell_mask.hpp (81-bit), tables.hpp (consteval), board.hpp, solver.hpp
+│   │   ├── storage/sdkb.hpp   # .sdkb v1 reader/validator/atomic copy-out & in-place writer
+│   │   └── scorer/            # types.hpp, tier1..4.hpp (Tier4Workspace), engine.hpp (score_batch)
+│   ├── src/                   # Core, storage, Tiers 1–4, multi-threaded engine & CLI (main.cpp)
+│   └── tests/                 # test_core_and_sdkb, test_techniques, test_parity (2,000/2,000 gate)
 ├── data/                      # Local .sdkb test shards (git-ignored)
 └── out/                       # Scored shards & companion CSVs (git-ignored)
 ```
 
-*(Stage B `cpp/` and `colab/` directories will be added in Phases 5–7.)*
+*(Phase 7 `colab/run_colab_scoring.ipynb` will be added next.)*
+
+## C++20 Production Engine Quickstart
+
+Requires a standard C++20 compiler (`MSVC 2022`, `GCC 11+`, or `Clang 14+`) with `<bit>` and `<thread>`.
+
+```powershell
+# Windows (MSVC 2022 + Ninja + CMake)
+cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build cpp/build && ctest --test-dir cpp/build --output-on-failure'
+
+# Optional: enable compile-time oracle assertions & host SIMD/BMI instructions
+#   -DSCORER_DEBUG_ORACLE=ON -DSCORER_NATIVE_ARCH=ON
+
+# Linux / Google Colab direct g++ build (zero CMake-only macros)
+# g++ -O3 -march=native -std=c++20 -Wall -Wextra -Wpedantic -pthread \
+#   -Icpp/include cpp/src/main.cpp cpp/src/core/solver.cpp cpp/src/storage/sdkb.cpp \
+#   cpp/src/scorer/tier1.cpp cpp/src/scorer/tier2.cpp cpp/src/scorer/tier3.cpp \
+#   cpp/src/scorer/tier4.cpp cpp/src/scorer/engine.cpp -o sudoku-scorer
+```
+
+### C++20 CLI Usage (`sudoku-scorer`)
+
+```powershell
+# Inspect a .sdkb shard
+.\cpp\build\sudoku-scorer.exe info golden\golden_2000.sdkb
+
+# Full 2,000-puzzle golden parity gate with oracle verification (default: --threads 0 = auto)
+.\cpp\build\sudoku-scorer.exe verify-parity golden\golden_2000.sdkb golden\golden_2000_expected.csv --verify-oracle
+
+# Multi-threaded batch scoring with atomic copy-out .sdkb writeback & companion CSV
+.\cpp\build\sudoku-scorer.exe score data\phase2_bank_002.sdkb --out out\scored_002.sdkb --csv-out out\scored_002.csv --tech-stats --threads 0
+
+# Single-threaded latency run or step-by-step Tier 2+ trace
+.\cpp\build\sudoku-scorer.exe score sample.txt --trace --threads 1 --verify-oracle
+```
+
+**Verified Phase 6 Performance (Local 4-Thread Windows MSVC 19.44 Release, `/O2`):**
+- `golden_2000.sdkb` (hard-skewed: 24.5% Tier 4/5): **2,000/2,000 bit-exact parity**, **0 oracle violations**, identical `.sdkb` SHA-256 across `--threads 1` and `--threads 0`; **500.1 µs/puzzle effective** (`1,999 puzzles/s` warm 4T; `1,687.8 µs/puzzle` single-threaded).
+- `data/phase2_bank_002.sdkb` (5,000 real mixed puzzles): **461.4 µs/puzzle effective** (`2,167 puzzles/s`, `2.31 s` total wall time on 4T).
 
 ## Python Quickstart
 
@@ -131,5 +177,6 @@ python calibrate.py freeze-golden --calibration-csv ..\out\p4_calibration_5000.c
 - [x] **Phase 2:** Tier 3 fixed cross-unit patterns (X-Wing, Skyscraper, 2-String Kite, Empty Rectangle, XY/W/XYZ/WXYZ-Wing, Swordfish, Finned/Sashimi X-Wing & Swordfish, Jellyfish, UR 1–6 / Hidden UR / 6-Cell Unique Loop, Naked/Hidden Quads) — verified with 0 oracle failures across 2,000+ Mode A & Royle 17 puzzles
 - [x] **Phase 3:** Tier 4 unified strong/weak link BFS (`X-Chain`, `Grouped X-Chain`, `XY-Chain`, `AIC`, all with Continuous Nice Loop ring upgrades), singly/doubly-linked `ALS-XZ`, classic/extended `Sue de Coq`, and `ALS-XY-Wing` + Tier 5 cutoff — verified with 0 oracle failures across 3,000 stratified puzzles (Mode B, Mode A, Royle 17)
 - [x] **Phase 4:** Stratified 5,000-puzzle calibration (`upgrade_thresh=(0, 0, 8, 5, 9, 0)`), 40k SE-alignment benchmark (`Spearman = 0.9297`, `0` `hard`-bucket Tier 5 puzzles), and regenerated `golden_2000` parity contract (`dedup_mode = 0`, two-run identical SHA-256, pinning bits `0..10`, `12..27`, `31`)
-- [ ] **Phase 5–6:** C++20 zero-allocation port, multithreading & 100% bit-exact parity gate
+- [x] **Phase 5:** C++20 core (`CellMask`, `consteval` tables, `Board`, MRV oracle), `.sdkb` v1 atomic I/O, Tiers 1–3 detectors, CLI (`info`/`score`/`verify-parity`), and `1,511/1,511` Tier 1–3 golden parity (`0` warnings, `0` oracle violations)
+- [x] **Phase 6:** C++20 Tier 4 engine (flat per-thread `Tier4Workspace`, Unified BFS + CNL, `Grouped X-Chain`, `ALS-XZ`, `Sue de Coq`, CSR `ALS-XY-Wing`), lock-free `std::thread` chunk-stealing batch runner (`--threads 0` auto default), **2,000/2,000 bit-exact full golden parity** (`0` oracle violations, bit-identical ST/MT `.sdkb` SHA-256, `461–500 µs/puzzle` effective on 4T)
 - [ ] **Phase 7:** Google Colab High-RAM CPU sharded batch scoring & local verification

@@ -145,6 +145,17 @@ consteval std::array<CellMask, 81> make_peer_mask() {
     return out;
 }
 
+consteval std::array<CellMask, 27> make_unit_cell_masks() {
+    std::array<CellMask, 27> out{};
+    auto units = make_units();
+    for (int u = 0; u < 27; ++u) {
+        CellMask m = CellMask::empty();
+        for (uint8_t c : units[u]) m.set(c);
+        out[u] = m;
+    }
+    return out;
+}
+
 consteval std::array<std::array<uint8_t, 3>, 9> make_box_rows() {
     std::array<std::array<uint8_t, 3>, 9> out{};
     for (int b = 0; b < 9; ++b) {
@@ -260,6 +271,7 @@ inline constexpr auto PEERS = detail::make_peers();
 inline constexpr CellMask ALL_CELLS_MASK = CellMask::all();
 inline constexpr auto CELL_BIT = detail::make_cell_bit();
 inline constexpr auto PEER_MASK = detail::make_peer_mask();
+inline constexpr auto UNIT_CELL_MASKS = detail::make_unit_cell_masks();
 
 inline constexpr auto BOX_ROWS = detail::make_box_rows();
 inline constexpr auto BOX_COLS = detail::make_box_cols();
@@ -277,6 +289,12 @@ inline std::string unit_name(uint8_t u) {
     if (u < 9) return "r" + std::to_string(u + 1);
     if (u < 18) return "c" + std::to_string(u - 9 + 1);
     return "b" + std::to_string(u - 18 + 1);
+}
+
+inline std::string node_name(uint16_t node) {
+    uint8_t cell = static_cast<uint8_t>(node / 9);
+    uint8_t digit = static_cast<uint8_t>((node % 9) + 1);
+    return cell_name(cell) + "(" + std::to_string(digit) + ")";
 }
 
 }  // namespace sudoku

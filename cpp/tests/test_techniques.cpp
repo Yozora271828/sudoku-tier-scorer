@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -12,6 +13,7 @@
 #include "scorer/tier1.hpp"
 #include "scorer/tier2.hpp"
 #include "scorer/tier3.hpp"
+#include "scorer/tier4.hpp"
 #include "storage/sdkb.hpp"
 
 using namespace sudoku;
@@ -528,6 +530,540 @@ int test_engine_guardrails_and_invalid() {
     return 0;
 }
 
+Board make_single_digit_board(uint8_t d, std::initializer_list<uint8_t> cells) {
+    Board b = make_board(dmask({8, 9}));
+    for (uint8_t c : cells) {
+        b.cands[c] |= BIT[d];
+    }
+    return b;
+}
+
+Board make_sdc_board(std::initializer_list<std::pair<uint8_t, uint16_t>> spec) {
+    std::array<uint8_t, kCells> vals{};
+    std::array<uint16_t, kCells> cms{};
+    vals.fill(9);
+    cms.fill(0);
+    for (auto [c, m] : spec) {
+        vals[c] = 0;
+        cms[c] = m;
+    }
+    Board b{};
+    Board::from_candidates(vals, cms, b);
+    return b;
+}
+
+int test_tier4_chains() {
+    auto ws = std::make_unique<Tier4Workspace>();
+    Step s{};
+    std::string detail;
+
+    // 1. X-Chain Continuous Loop (4-node ring on d=5):
+    //    r1c1 = r1c5 - r4c5 = r4c1 - r1c1 -> eliminates r7c1!=5 and r8c5!=5
+    {
+        auto b = make_single_digit_board(
+            5, {rc(0, 0), rc(0, 4), rc(3, 4), rc(3, 0), rc(6, 0), rc(7, 4)});
+        ws->reset_for_step();
+        CHECK(find_x_chain(b, *ws, 12, s, &detail));
+        CHECK(s.tech == Tech::X_CHAIN && s.tier == 4);
+        CHECK(detail.find("Continuous Loop [len=4]") != std::string::npos);
+        CHECK(s.eliminations.size() == 2);
+        CHECK(has_elim(s, rc(6, 0), 5) && has_elim(s, rc(7, 4), 5));
+    }
+
+    // 2. X-Chain digit-major start_nodes tie-break:
+    //    d=1 len=3 chain starting at r5c5 MUST beat d=2 len=3 chain starting at r1c1
+    {
+        auto b = make_board(dmask({8, 9}));
+        // d=2 len=3 chain starting at r1c1: r1c1=r1c4 - r4c4=r4c2 -> elim r2c2!=2
+        // Add neutral cells (r7c4, r8c2, r3c3) so ONLY r1 and r4 have strong links on d=2
+        for (uint8_t c : {rc(0, 0), rc(0, 3), rc(3, 3), rc(3, 1), rc(1, 1),
+                          rc(6, 3), rc(7, 1), rc(2, 2)}) {
+            b.cands[c] |= BIT[2];
+        }
+        // d=1 len=3 chain starting at r5c5: r5c5=r5c8 - r8c8=r8c6 -> elim r6c6!=1 (b5 & c6)
+        // Add neutral cells (r1c8, r2c6, r4c4) so ONLY r5 and r8 have strong links on d=1
+        for (uint8_t c : {rc(4, 4), rc(4, 7), rc(7, 7), rc(7, 5), rc(5, 5),
+                          rc(0, 7), rc(1, 5), rc(3, 3)}) {
+            b.cands[c] |= BIT[1];
+        }
+        ws->reset_for_step();
+        CHECK(find_x_chain(b, *ws, 12, s, &detail));
+        CHECK(s.tech == Tech::X_CHAIN && s.eliminations.size() == 1);
+        CHECK(detail.find("[len=3]") != std::string::npos);
+        CHECK(has_elim(s, rc(5, 5), 1));
+    }
+
+    // 3. Grouped X-Chain len=3 (where plain X-Chain fails) + strong_adj dedup + CNL
+    {
+        auto b = make_single_digit_board(
+            5,
+            {rc(0, 0), rc(0, 4), rc(0, 5),
+             rc(1, 3), rc(2, 3), rc(2, 5),
+             rc(6, 3), rc(6, 0),
+             rc(1, 0), rc(1, 1),
+             rc(2, 1), rc(2, 8), rc(3, 1),
+             rc(3, 4), rc(4, 4),
+             rc(4, 5),
+             rc(6, 8), rc(7, 8), rc(8, 8),
+             rc(7, 1), rc(8, 1),
+             rc(7, 4), rc(8, 5),
+             rc(3, 2), rc(4, 2), rc(5, 2)});
+        ws->reset_for_step();
+        CHECK(!find_x_chain(b, *ws, 12, s, &detail));
+        CHECK(find_grouped_x_chain(b, *ws, 12, s, &detail));
+        CHECK(s.tech == Tech::X_CHAIN && s.tier == 4);
+        CHECK(detail.find("Grouped X-Chain") != std::string::npos);
+        CHECK(detail.find("[len=3]") != std::string::npos);
+        CHECK(has_elim(s, rc(6, 0), 5));
+    }
+
+    // 3b. Grouped X-Chain strong_adj dedup when line & box coincide ({r1c1, r1c2})
+    {
+        auto b = make_single_digit_board(7, {rc(0, 0), rc(0, 1)});
+        ws->reset_for_step();
+        ensure_link_graph(b, *ws);
+        build_grouped_digit_graph(b, 7, ws->graph.cand_cells_mask[7], ws->grouped);
+        CHECK(ws->grouped.num_nodes == 3);
+        CHECK(ws->grouped.strong_deg[0] == 1 && ws->grouped.strong_adj[0][0] == 1);
+        CHECK(ws->grouped.strong_deg[1] == 1 && ws->grouped.strong_adj[1][0] == 0);
+    }
+
+    // 3c. Grouped X-Chain Continuous Loop (4-node grouped ring on d=5)
+    {
+        auto b = make_single_digit_board(
+            5,
+            {rc(0, 0), rc(0, 3), rc(0, 4),
+             rc(1, 0), rc(1, 3), rc(1, 4),
+             rc(2, 3),
+             rc(2, 0), rc(6, 0),
+             rc(6, 3), rc(7, 3),
+             rc(6, 4), rc(7, 4),
+             rc(2, 8),
+             rc(6, 7), rc(6, 8),
+             rc(7, 7), rc(7, 8),
+             rc(4, 7),
+             rc(7, 0), rc(7, 1)});
+        ws->reset_for_step();
+        CHECK(find_grouped_x_chain(b, *ws, 12, s, &detail));
+        CHECK(s.tech == Tech::X_CHAIN);
+        CHECK(detail.find("Grouped X-Chain Continuous Loop d=5 [len=4]") != std::string::npos);
+        CHECK(has_elim(s, rc(2, 0), 5) && has_elim(s, rc(2, 3), 5) && has_elim(s, rc(6, 0), 5));
+    }
+
+    // 4. XY-Chain (non-bivalue target + negative + XY-Ring Continuous Loop)
+    {
+        auto b = make_board(
+            dmask({6, 7, 8, 9}),
+            {{rc(0, 0), dmask({1, 2})},
+             {rc(0, 3), dmask({2, 3})},
+             {rc(3, 3), dmask({3, 4})},
+             {rc(3, 1), dmask({4, 1})},
+             {rc(1, 1), dmask({1, 5, 6, 7})}});
+        ws->reset_for_step();
+        CHECK(find_xy_chain(b, *ws, 12, s, &detail));
+        CHECK(s.tech == Tech::XY_CHAIN && s.tier == 4);
+        CHECK(detail.find("[len=7]") != std::string::npos);
+        CHECK(s.eliminations.size() == 1 && has_elim(s, rc(1, 1), 1));
+
+        // Negative: break link between r1c4 and r4c4
+        b.cands[rc(3, 3)] = dmask({5, 4});
+        ws->reset_for_step();
+        CHECK(!find_xy_chain(b, *ws, 12, s, &detail));
+    }
+
+    // 4b. XY-Chain Continuous Loop (8-node XY-Ring)
+    {
+        auto b = make_board(
+            dmask({7, 8, 9}),
+            {{rc(0, 0), dmask({1, 2})},
+             {rc(0, 4), dmask({2, 3})},
+             {rc(3, 4), dmask({3, 4})},
+             {rc(3, 0), dmask({4, 1})},
+             {rc(0, 7), dmask({2, 7, 8, 9})},
+             {rc(7, 4), dmask({3, 7, 8, 9})},
+             {rc(3, 7), dmask({4, 7, 8, 9})},
+             {rc(7, 0), dmask({1, 7, 8, 9})}});
+        ws->reset_for_step();
+        CHECK(find_xy_chain(b, *ws, 12, s, &detail));
+        CHECK(s.tech == Tech::XY_CHAIN);
+        CHECK(detail.find("Continuous Loop [len=8]") != std::string::npos);
+        CHECK(s.eliminations.size() == 4);
+        CHECK(has_elim(s, rc(0, 7), 2) && has_elim(s, rc(3, 7), 4) &&
+              has_elim(s, rc(7, 0), 1) && has_elim(s, rc(7, 4), 3));
+    }
+
+    // 5. AIC Type 2 (same-cell reduction + cross-digit peer elimination) + Continuous Nice Loop
+    {
+        auto b = make_board(
+            dmask({7, 8, 9}),
+            {{rc(0, 0), dmask({1, 2, 5, 6})},
+             {rc(0, 4), dmask({1, 2, 7, 8})},
+             {rc(3, 4), dmask({2, 7, 8, 9})},
+             {rc(3, 0), dmask({2, 7, 8, 9})}});
+        ws->reset_for_step();
+        CHECK(find_aic(b, *ws, 12, s, &detail));
+        CHECK(s.tech == Tech::AIC && s.tier == 4);
+        CHECK(has_elim(s, rc(0, 0), 5) && has_elim(s, rc(0, 0), 6));
+    }
+    {
+        auto b = make_board(
+            dmask({7, 8, 9}),
+            {{rc(0, 0), dmask({1, 8, 9})},
+             {rc(0, 4), dmask({1, 2, 7})},
+             {rc(3, 4), dmask({2, 8, 9})},
+             {rc(3, 0), dmask({1, 2})},
+             {rc(3, 7), dmask({2, 8, 9})},
+             {rc(7, 0), dmask({1, 8, 9})}});
+        ws->reset_for_step();
+        CHECK(find_aic(b, *ws, 12, s, &detail));
+        CHECK(s.tech == Tech::AIC);
+        CHECK(detail.find("Continuous Loop [len=6]") != std::string::npos);
+        CHECK(s.eliminations.size() == 3);
+        CHECK(has_elim(s, rc(0, 4), 7) && has_elim(s, rc(3, 7), 2) && has_elim(s, rc(7, 0), 1));
+    }
+
+    // 6. Synthetic non-simple repeated-node cycle rejection aligned with real Board bitmask geometry:
+    //    n0=r1c1(1), n4=r4c1(1) share col c1 (so is_weak_link_geom(AIC, n0, n4) == true!),
+    //    n5=r7c1(1) is their sole common peer on d=1, while n1=r5c5(2), n2=r5c8(2) have peer n6=r5c9(2).
+    //    Intermediate nodes use distinct digits {2,3,4,5} with disjoint cells so no depth-1/3/5
+    //    endpoints share any real-board elimination.
+    //    Path [n0, n1, n2, n3, n7, n8, n1, n4] (depth 7) repeats n1 -> CNL upgrade MUST be rejected,
+    //    falling back to open-chain [len=7] eliminating ONLY r7c1(1) (and NOT r5c9(2)).
+    {
+        const uint8_t c0 = rc(0, 0);  // r1c1 (d=1)
+        const uint8_t c1 = rc(4, 4);  // r5c5 (d=2)
+        const uint8_t c2 = rc(4, 7);  // r5c8 (d=2)
+        const uint8_t c3 = rc(7, 7);  // r8c8 (d=3)
+        const uint8_t c4 = rc(3, 0);  // r4c1 (d=1)
+        const uint8_t c5 = rc(6, 0);  // r7c1 (d=1, open-chain target for n0 & n4)
+        const uint8_t c6 = rc(4, 8);  // r5c9 (d=2, extra ring target on n1-n2; must NOT be emitted)
+        const uint8_t c7 = rc(7, 1);  // r8c2 (d=4)
+        const uint8_t c8 = rc(1, 1);  // r2c2 (d=5)
+
+        auto b = make_board(dmask({8, 9}));
+        b.cands[c0] |= BIT[1];
+        b.cands[c4] |= BIT[1];
+        b.cands[c5] |= BIT[1];
+        b.cands[c1] |= BIT[2];
+        b.cands[c2] |= BIT[2];
+        b.cands[c6] |= BIT[2];
+        b.cands[c3] |= BIT[3];
+        b.cands[c7] |= BIT[4];
+        b.cands[c8] |= BIT[5];
+
+        ws->reset_for_step();
+        ws->graph = LinkGraph{};
+        ws->graph.cand_cells_mask[1].set(c0);
+        ws->graph.cand_cells_mask[1].set(c4);
+        ws->graph.cand_cells_mask[1].set(c5);
+        ws->graph.cand_cells_mask[2].set(c1);
+        ws->graph.cand_cells_mask[2].set(c2);
+        ws->graph.cand_cells_mask[2].set(c6);
+        ws->graph.cand_cells_mask[3].set(c3);
+        ws->graph.cand_cells_mask[4].set(c7);
+        ws->graph.cand_cells_mask[5].set(c8);
+
+        const uint16_t n0 = static_cast<uint16_t>(c0 * 9 + 0);
+        const uint16_t n1 = static_cast<uint16_t>(c1 * 9 + 1);
+        const uint16_t n2 = static_cast<uint16_t>(c2 * 9 + 1);
+        const uint16_t n3 = static_cast<uint16_t>(c3 * 9 + 2);
+        const uint16_t n4 = static_cast<uint16_t>(c4 * 9 + 0);
+        const uint16_t n5 = static_cast<uint16_t>(c5 * 9 + 0);
+        const uint16_t n6 = static_cast<uint16_t>(c6 * 9 + 1);
+        const uint16_t n7 = static_cast<uint16_t>(c7 * 9 + 3);
+        const uint16_t n8 = static_cast<uint16_t>(c8 * 9 + 4);
+
+        // Directed strong links matching Python test: n0=n1, n2=n3, n7=n8, n1=n4
+        ws->graph.strong_all[n0][0] = n1; ws->graph.strong_all_deg[n0] = 1;
+        ws->graph.strong_all[n2][0] = n3; ws->graph.strong_all_deg[n2] = 1;
+        ws->graph.strong_all[n7][0] = n8; ws->graph.strong_all_deg[n7] = 1;
+        ws->graph.strong_all[n1][0] = n4; ws->graph.strong_all_deg[n1] = 1;
+
+        // BFS weak edges (omit n4-n0 so n1 cannot self-confirm at depth 3; is_weak_link_geom(n0, n4) is true!)
+        auto add_weak = [&](uint16_t a, uint16_t bb) {
+            ws->graph.weak_all[a][ws->graph.weak_all_deg[a]++] = bb;
+            ws->graph.weak_all[bb][ws->graph.weak_all_deg[bb]++] = a;
+        };
+        add_weak(n1, n2);
+        add_weak(n3, n7);
+        add_weak(n8, n1);
+        add_weak(n0, n5);
+        add_weak(n4, n5);
+        add_weak(n1, n6);
+        add_weak(n2, n6);
+        for (int u = 0; u < kChainNodes; ++u) {
+            if (ws->graph.weak_all_deg[u] > 1) {
+                std::sort(
+                    ws->graph.weak_all[u].begin(),
+                    ws->graph.weak_all[u].begin() + ws->graph.weak_all_deg[u]);
+            }
+        }
+        ws->has_graph = true;
+
+        CHECK(find_chain_on_graph(b, *ws, ChainMode::AIC, 8, s, &detail));
+        CHECK(s.tech == Tech::AIC);
+        CHECK(detail.find("Continuous Loop") == std::string::npos);
+        CHECK(detail.find("[len=7]") != std::string::npos);
+        CHECK(s.eliminations.size() == 1 && has_elim(s, c5, 1));
+        CHECK(!has_elim(s, c6, 2));
+    }
+
+    return 0;
+}
+
+int test_tier4_als_and_sdc() {
+    auto ws = std::make_unique<Tier4Workspace>();
+    Step s{};
+    std::string detail;
+
+    // 1. ALS-XZ singly-linked + negative
+    {
+        auto b = make_board(
+            dmask({6, 7, 8, 9}),
+            {{rc(0, 0), dmask({1, 2})},
+             {rc(0, 4), dmask({1, 3})},
+             {rc(1, 4), dmask({2, 3})},
+             {rc(1, 0), dmask({2, 4, 5, 6})}});
+        ws->reset_for_step();
+        CHECK(find_als_xz(b, *ws, s, &detail));
+        CHECK(s.tech == Tech::ALS_XZ && s.tier == 4);
+        CHECK(detail.find("Singly-linked") != std::string::npos);
+        CHECK(detail.find("RCC=1") != std::string::npos);
+        CHECK(s.eliminations.size() == 1 && has_elim(s, rc(1, 0), 2));
+
+        // Break RCC by adding 1 to r2c5
+        b.cands[rc(1, 4)] = dmask({1, 2, 3});
+        ws->reset_for_step();
+        CHECK(!find_als_xz(b, *ws, s, &detail));
+    }
+
+    // 2. ALS-XZ doubly-linked + cross-elimination into partner ALS
+    {
+        auto b = make_board(
+            dmask({6, 7, 8, 9}),
+            {{rc(0, 0), dmask({1, 4})},
+             {rc(0, 1), dmask({2, 4})},
+             {rc(3, 0), dmask({1, 5})},
+             {rc(3, 1), dmask({2, 5})},
+             {rc(6, 0), dmask({1, 6, 7, 8})},
+             {rc(0, 7), dmask({4, 6, 7, 8})},
+             {rc(3, 7), dmask({5, 6, 7, 8})}});
+        ws->reset_for_step();
+        CHECK(find_als_xz(b, *ws, s, &detail));
+        CHECK(s.tech == Tech::ALS_XZ);
+        CHECK(detail.find("Doubly-linked") != std::string::npos);
+        CHECK(detail.find("RCC={1,2}") != std::string::npos);
+        CHECK(has_elim(s, rc(6, 0), 1) && has_elim(s, rc(0, 7), 4) && has_elim(s, rc(3, 7), 5));
+    }
+    {
+        auto b = make_board(
+            dmask({7, 8, 9}),
+            {{rc(0, 0), dmask({1, 2, 4})},
+             {rc(0, 1), dmask({1, 2, 4})},
+             {rc(0, 3), dmask({1, 4, 5})},
+             {rc(0, 4), dmask({1, 2, 5})},
+             {rc(1, 3), dmask({4, 5, 6})},
+             {rc(1, 4), dmask({4, 5, 6})}});
+        ws->reset_for_step();
+        CHECK(find_als_xz(b, *ws, s, &detail));
+        CHECK(detail.find("Doubly-linked") != std::string::npos);
+        CHECK(has_elim(s, rc(0, 3), 4));
+    }
+
+    // 3. Sue de Coq: classic, negative, extended, orphan digit, canonical size-1 tie-break
+    {
+        auto b_neg = make_sdc_board(
+            {{rc(0, 0), dmask({1, 2, 3})},
+             {rc(0, 1), dmask({2, 3, 4})},
+             {rc(0, 4), dmask({1, 2})},
+             {rc(1, 0), dmask({3, 4})}});
+        CHECK(!find_sue_de_coq(b_neg, s, &detail));
+
+        auto b_pos = make_sdc_board(
+            {{rc(0, 0), dmask({1, 2, 3})},
+             {rc(0, 1), dmask({2, 3, 4})},
+             {rc(0, 4), dmask({1, 2})},
+             {rc(1, 0), dmask({3, 4})},
+             {rc(0, 7), dmask({1, 2, 7, 8})},
+             {rc(2, 2), dmask({3, 4, 7, 8})}});
+        CHECK(find_sue_de_coq(b_pos, s, &detail));
+        CHECK(s.tech == Tech::SUE_DE_COQ && s.tier == 4);
+        CHECK(s.eliminations.size() == 4);
+        CHECK(has_elim(s, rc(0, 7), 1) && has_elim(s, rc(0, 7), 2) &&
+              has_elim(s, rc(2, 2), 3) && has_elim(s, rc(2, 2), 4));
+
+        // Extended SDC
+        auto b_ext = make_sdc_board(
+            {{rc(0, 0), dmask({1, 2, 3})},
+             {rc(0, 1), dmask({2, 3, 4})},
+             {rc(0, 3), dmask({1, 5})},
+             {rc(0, 4), dmask({2, 5})},
+             {rc(1, 0), dmask({3, 4})},
+             {rc(0, 8), dmask({1, 5, 7, 8})},
+             {rc(2, 1), dmask({4, 7, 8})}});
+        CHECK(find_sue_de_coq(b_ext, s, &detail));
+        CHECK(s.eliminations.size() == 3);
+        CHECK(has_elim(s, rc(0, 8), 1) && has_elim(s, rc(0, 8), 5) && has_elim(s, rc(2, 1), 4));
+
+        // Canonical size-1 L at later cell r1c7 beats size-2 extended L at r1c4,r1c5
+        auto b_tb = make_sdc_board(
+            {{rc(0, 0), dmask({1, 2, 3})},
+             {rc(0, 1), dmask({2, 3, 4})},
+             {rc(0, 3), dmask({1, 5})},
+             {rc(0, 4), dmask({2, 5})},
+             {rc(0, 6), dmask({1, 2})},
+             {rc(1, 0), dmask({3, 4})},
+             {rc(0, 8), dmask({1, 5, 7, 8})},
+             {rc(2, 1), dmask({4, 7, 8})}});
+        CHECK(find_sue_de_coq(b_tb, s, &detail));
+        CHECK(detail.find("L=[r1c7]") != std::string::npos);
+
+        // Orphan intersection digit elimination
+        auto b_orp = make_sdc_board(
+            {{rc(0, 0), dmask({1, 2, 5})},
+             {rc(0, 1), dmask({2, 3, 5})},
+             {rc(0, 2), dmask({3, 4, 5})},
+             {rc(0, 4), dmask({1, 2})},
+             {rc(1, 0), dmask({3, 4})},
+             {rc(0, 8), dmask({5, 7, 8})},
+             {rc(2, 1), dmask({5, 7, 8})}});
+        CHECK(find_sue_de_coq(b_orp, s, &detail));
+        CHECK(s.eliminations.size() == 2);
+        CHECK(has_elim(s, rc(0, 8), 5) && has_elim(s, rc(2, 1), 5));
+    }
+
+    // 4. ALS-XY-Wing: external target, target inside pivot C, and negatives
+    {
+        auto b = make_board(
+            dmask({4, 5, 6, 7, 8, 9}),
+            {{rc(0, 0), dmask({1, 3})},
+             {rc(0, 1), dmask({2, 3})},
+             {rc(0, 4), dmask({1, 3})},
+             {rc(3, 1), dmask({2, 3})},
+             {rc(3, 4), dmask({3, 4, 5, 6, 7, 8})}});
+        ws->reset_for_step();
+        CHECK(find_als_xy_wing(b, *ws, s, &detail));
+        CHECK(s.tech == Tech::ALS_XY_WING && s.tier == 4);
+        CHECK(has_elim(s, rc(3, 4), 3));
+
+        // Target inside pivot C
+        auto b_piv = make_board(
+            kAllCands,
+            {{rc(0, 0), dmask({1, 3, 4})},
+             {rc(0, 1), dmask({2, 3, 4})},
+             {rc(0, 2), dmask({1, 2, 4})},
+             {rc(0, 4), dmask({1, 3, 5})},
+             {rc(0, 5), dmask({1, 3, 5})},
+             {rc(1, 0), dmask({2, 3, 6})},
+             {rc(1, 1), dmask({2, 3, 6})}});
+        ws->reset_for_step();
+        CHECK(find_als_xy_wing(b_piv, *ws, s, &detail));
+        CHECK(s.tech == Tech::ALS_XY_WING);
+        CHECK(has_elim(s, rc(0, 0), 3) && has_elim(s, rc(0, 1), 3));
+
+        // Negative: same single RCC x == y == 1
+        auto b_n1 = make_board(
+            dmask({4, 5, 6, 7, 8, 9}),
+            {{rc(0, 0), dmask({1, 4})},
+             {rc(0, 4), dmask({1, 3})},
+             {rc(3, 0), dmask({1, 3})},
+             {rc(3, 4), dmask({3, 4, 5, 6, 7, 8})}});
+        ws->reset_for_step();
+        CHECK(!find_als_xy_wing(b_n1, *ws, s, &detail));
+
+        // Negative: z equals the only RCC
+        auto b_n2 = make_board(
+            dmask({4, 5, 6, 7, 8, 9}),
+            {{rc(0, 0), dmask({1, 2})},
+             {rc(0, 4), dmask({1, 5})},
+             {rc(3, 0), dmask({1, 2})},
+             {rc(3, 4), dmask({1, 4, 5, 6, 7, 8})}});
+        ws->reset_for_step();
+        CHECK(!find_als_xy_wing(b_n2, *ws, s, &detail));
+    }
+
+    return 0;
+}
+
+int test_tier4_lazy_and_multithread() {
+    auto ws = std::make_unique<Tier4Workspace>();
+    Step s{};
+    ScorerConfig cfg{};
+
+    // Lazy workspace: XY-Chain hit MUST NOT build ALS list or RCC adj
+    {
+        auto b = make_board(
+            dmask({6, 7, 8, 9}),
+            {{rc(0, 0), dmask({1, 2})},
+             {rc(0, 3), dmask({2, 3})},
+             {rc(3, 3), dmask({3, 4})},
+             {rc(3, 1), dmask({4, 1})},
+             {rc(1, 1), dmask({1, 5, 6, 7})}});
+        CHECK(find_tier4(b, cfg, *ws, s, nullptr));
+        CHECK(s.tech == Tech::XY_CHAIN);
+        CHECK(ws->has_graph_built());
+        CHECK(!ws->has_als_built());
+        CHECK(!ws->has_rcc_built());
+    }
+
+    // Lazy workspace: ALS-XZ hit builds ALS list but MUST NOT build RCC adj
+    {
+        auto b = make_board(
+            dmask({6, 7, 8, 9}),
+            {{rc(0, 0), dmask({1, 2})},
+             {rc(0, 4), dmask({1, 3})},
+             {rc(1, 4), dmask({2, 3})},
+             {rc(1, 0), dmask({2, 4, 5, 6})}});
+        ws->reset_for_step();
+        CHECK(find_als_xz(b, *ws, s, nullptr));
+        CHECK(ws->has_als_built());
+        CHECK(!ws->has_rcc_built());
+    }
+
+    // Multi-threaded score_batch determinism (threads=1 vs threads=4)
+    const std::array<std::string, 4> sample_strs = {
+        "530070000600195000098000060800060003400803001700020006060000280000419005000080079",
+        "050300409000007050400065021500000900097000130006000005960570003030400000705009040",
+        "000000010400000000020000000000050407008000300001090000300400200050100000000806000",
+        "000801000000000043500000000000070800000000100020030000600000075003400000000200600",
+    };
+    std::vector<std::array<uint8_t, kCells>> grids;
+    for (int rep = 0; rep < 8; ++rep) {
+        for (const auto& str : sample_strs) {
+            grids.push_back(parse_grid_str(str));
+        }
+    }
+    ScorerConfig oracle_cfg{};
+    oracle_cfg.debug_verify_with_oracle = true;
+
+    const auto b1 = score_batch(grids, oracle_cfg, 1);
+    const auto b4 = score_batch(grids, oracle_cfg, 4);
+    CHECK(b1.size() == grids.size() && b4.size() == grids.size());
+    for (std::size_t i = 0; i < grids.size(); ++i) {
+        CHECK(b1[i].result.base_tier == b4[i].result.base_tier);
+        CHECK(b1[i].result.final_tier == b4[i].result.final_tier);
+        CHECK(b1[i].result.stalls == b4[i].result.stalls);
+        CHECK(b1[i].result.technique_mask == b4[i].result.technique_mask);
+        CHECK(b1[i].result.fill_steps == b4[i].result.fill_steps);
+        CHECK(b1[i].result.elim_steps == b4[i].result.elim_steps);
+        CHECK(b1[i].result.cands_removed == b4[i].result.cands_removed);
+    }
+
+    // Worker exception propagation in oracle mode on invalid puzzle
+    auto bad_grids = grids;
+    bad_grids[17][0] = 5;
+    bad_grids[17][1] = 5;
+    bool caught = false;
+    try {
+        (void)score_batch(bad_grids, oracle_cfg, 4);
+    } catch (const InvalidPuzzleError&) {
+        caught = true;
+    }
+    CHECK(caught);
+
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -537,6 +1073,9 @@ int main() {
     if (test_tier3_wings_and_quads() != 0) return 1;
     if (test_tier3_uniqueness() != 0) return 1;
     if (test_engine_guardrails_and_invalid() != 0) return 1;
+    if (test_tier4_chains() != 0) return 1;
+    if (test_tier4_als_and_sdc() != 0) return 1;
+    if (test_tier4_lazy_and_multithread() != 0) return 1;
     std::cout << "test_techniques: ALL PASS\n";
     return 0;
 }

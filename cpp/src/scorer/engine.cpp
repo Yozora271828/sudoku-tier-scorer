@@ -1,12 +1,21 @@
 #include "scorer/engine.hpp"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <exception>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <utility>
 
 #include "core/board.hpp"
 #include "core/solver.hpp"
 #include "scorer/tier1.hpp"
 #include "scorer/tier2.hpp"
 #include "scorer/tier3.hpp"
+#include "scorer/tier4.hpp"
 
 namespace sudoku {
 namespace {
@@ -80,11 +89,20 @@ ScoreResult make_invalid_result() noexcept {
     return res;
 }
 
+Tier4Workspace& thread_local_workspace() {
+    thread_local std::unique_ptr<Tier4Workspace> tls_ws;
+    if (!tls_ws) {
+        tls_ws = std::make_unique<Tier4Workspace>();
+    }
+    return *tls_ws;
+}
+
 }  // namespace
 
 ScoreResult score_puzzle(
     std::span<const uint8_t, kCells> grid,
     const ScorerConfig& config,
+    Tier4Workspace& ws,
     const std::array<uint8_t, kCells>* solution) {
 #ifdef SCORER_DEBUG_ORACLE
     const bool use_oracle = true;
@@ -127,7 +145,7 @@ ScoreResult score_puzzle(
         bool found = find_tier1(board, config, step, detail_ptr);
         if (!found) found = find_tier2(board, step, detail_ptr);
         if (!found) found = find_tier3(board, config, step, detail_ptr);
-        // Phase 6 will hook Tier 4 (LinkGraph + Unified BFS + CNL + Grouped X-Chain + ALS + SDC) here.
+        if (!found) found = find_tier4(board, config, ws, step, detail_ptr);
 
         if (!found) {
             res.base_tier = 5;
@@ -159,6 +177,8 @@ ScoreResult score_puzzle(
         if (step.tier == 1) {
             ++res.fill_steps;
         } else {
+            // Slow-path steps (including Tier 4 self-confirming placements) always record under
+            // stalls[tier] and elim_steps (never fill_steps), preserving elim_steps == sum(stalls[2..4]).
             ++res.stalls[step.tier];
             ++res.elim_steps;
             res.cands_removed += removed;
@@ -177,6 +197,93 @@ ScoreResult score_puzzle(
 
     res.final_tier = apply_upgrade(res.base_tier, res.stalls, config.upgrade_thresh);
     return res;
+}
+
+ScoreResult score_puzzle(
+    std::span<const uint8_t, kCells> grid,
+    const ScorerConfig& config,
+    const std::array<uint8_t, kCells>* solution) {
+    return score_puzzle(grid, config, thread_local_workspace(), solution);
+}
+
+unsigned resolve_thread_count(unsigned requested_threads) noexcept {
+    if (requested_threads > 0) return requested_threads;
+    const unsigned hc = std::thread::hardware_concurrency();
+    return hc > 0 ? hc : 1u;
+}
+
+std::vector<BatchScoreItem> score_batch(
+    std::span<const std::array<uint8_t, kCells>> grids,
+    const ScorerConfig& config,
+    unsigned requested_threads) {
+    const std::size_t n = grids.size();
+    std::vector<BatchScoreItem> results(n);
+    if (n == 0) return results;
+
+    const unsigned n_threads = resolve_thread_count(requested_threads);
+    if (n_threads <= 1 || n <= 1) {
+        auto ws = std::make_unique<Tier4Workspace>();
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto t0 = std::chrono::steady_clock::now();
+            BatchScoreItem local{};
+            local.result = score_puzzle(grids[i], config, *ws);
+            const auto t1 = std::chrono::steady_clock::now();
+            local.elapsed_us = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+            results[i] = std::move(local);
+        }
+        return results;
+    }
+
+    const std::size_t num_workers = std::min<std::size_t>(n_threads, n);
+    const std::size_t chunk = std::clamp<std::size_t>(n / (num_workers * 16), 1, 16);
+
+    std::atomic<std::size_t> next_idx{0};
+    std::atomic<bool> cancel{false};
+    std::mutex exc_mtx;
+    std::exception_ptr first_exc = nullptr;
+
+    std::vector<std::thread> workers;
+    workers.reserve(num_workers);
+
+    for (std::size_t w = 0; w < num_workers; ++w) {
+        workers.emplace_back([&]() {
+            try {
+                auto ws = std::make_unique<Tier4Workspace>();
+                while (!cancel.load(std::memory_order_relaxed)) {
+                    const std::size_t start = next_idx.fetch_add(chunk, std::memory_order_relaxed);
+                    if (start >= n) break;
+                    const std::size_t end = std::min(start + chunk, n);
+                    for (std::size_t i = start; i < end; ++i) {
+                        if (cancel.load(std::memory_order_relaxed)) return;
+                        const auto t0 = std::chrono::steady_clock::now();
+                        BatchScoreItem local{};
+                        local.result = score_puzzle(grids[i], config, *ws);
+                        const auto t1 = std::chrono::steady_clock::now();
+                        local.elapsed_us = static_cast<uint64_t>(
+                            std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+                        results[i] = std::move(local);
+                    }
+                }
+            } catch (...) {
+                {
+                    std::lock_guard<std::mutex> lock(exc_mtx);
+                    if (!first_exc) first_exc = std::current_exception();
+                }
+                cancel.store(true, std::memory_order_relaxed);
+            }
+        });
+    }
+
+    for (auto& th : workers) {
+        if (th.joinable()) th.join();
+    }
+
+    if (first_exc) {
+        std::rethrow_exception(first_exc);
+    }
+
+    return results;
 }
 
 }  // namespace sudoku

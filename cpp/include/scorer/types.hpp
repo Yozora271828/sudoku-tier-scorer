@@ -43,7 +43,7 @@ enum class Tech : uint8_t {
     FINNED_X_WING = 20,  // Finned/Sashimi X-Wing & Swordfish
     JELLYFISH = 21,
 
-    // Tier 4: Dynamic Chains & ALS (Phase 6)
+    // Tier 4: Dynamic Chains, ALS & Sue de Coq
     X_CHAIN = 22,
     XY_CHAIN = 23,
     AIC = 24,
@@ -205,7 +205,7 @@ struct Step {
     Tech tech = Tech::FULL_HOUSE;
     uint8_t tier = 0;
     SmallVec<CellDigit, 8> placements{};
-    SmallVec<CellDigit, 128> eliminations{};
+    SmallVec<CellDigit, 256> eliminations{};
 
     constexpr void reset(Tech t, uint8_t tr) noexcept {
         tech = t;
