@@ -73,8 +73,9 @@ sudoku-tier-scorer/
 │   │   └── tier4.py           # Lazy LinkGraph BFS (X/Grouped X/XY/AIC + CNL), ALS-XZ, Sue de Coq, ALS-XY-Wing
 │   ├── scorer.py              # Greedy reset loop, stall bucketing, upgrade rule
 │   ├── calibrate.py           # Phase 4: sample-run, analyze & freeze-golden
+│   ├── batch_runner.py        # Phase 7: sharded score/verify/summarize + atomic checkpointing
 │   ├── cli.py                 # CLI: info, selfcheck, score
-│   └── tests/                 # Unit, golden parity & oracle fuzz tests (72 tests)
+│   └── tests/                 # Unit, golden parity, batch runner & oracle fuzz tests (75 tests)
 ├── cpp/                       # Stage B: Zero-allocation multi-threaded C++20 engine
 │   ├── CMakeLists.txt         # C++20 build (SCORER_DEBUG_ORACLE, SCORER_NATIVE_ARCH, Threads)
 │   ├── include/
@@ -83,11 +84,11 @@ sudoku-tier-scorer/
 │   │   └── scorer/            # types.hpp, tier1..4.hpp (Tier4Workspace), engine.hpp (score_batch)
 │   ├── src/                   # Core, storage, Tiers 1–4, multi-threaded engine & CLI (main.cpp)
 │   └── tests/                 # test_core_and_sdkb, test_techniques, test_parity (2,000/2,000 gate)
+├── colab/
+│   └── run_colab_scoring.ipynb # Phase 7: High-RAM CPU Colab build, parity gate & sharded Drive runner
 ├── data/                      # Local .sdkb test shards (git-ignored)
 └── out/                       # Scored shards & companion CSVs (git-ignored)
 ```
-
-*(Phase 7 `colab/run_colab_scoring.ipynb` will be added next.)*
 
 ## C++20 Production Engine Quickstart
 
@@ -123,9 +124,28 @@ cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\
 .\cpp\build\sudoku-scorer.exe score sample.txt --trace --threads 1 --verify-oracle
 ```
 
-**Verified Phase 6 Performance (Local 4-Thread Windows MSVC 19.44 Release, `/O2`):**
+**Verified Phase 6–7 Performance (Local 4-Thread Windows MSVC 19.44 Release, `/O2`):**
 - `golden_2000.sdkb` (hard-skewed: 24.5% Tier 4/5): **2,000/2,000 bit-exact parity**, **0 oracle violations**, identical `.sdkb` SHA-256 across `--threads 1` and `--threads 0`; **500.1 µs/puzzle effective** (`1,999 puzzles/s` warm 4T; `1,687.8 µs/puzzle` single-threaded).
 - `data/phase2_bank_002.sdkb` (5,000 real mixed puzzles): **461.4 µs/puzzle effective** (`2,167 puzzles/s`, `2.31 s` total wall time on 4T).
+- `data/40k_test.sdkb` (40,000 puzzles, **`--verify-oracle` ON**, 4T): **21.16 s** (`1,891 puzzles/s`), **0 oracle violations**, all **29/29** technique bits (`0..27, 31`) hit, and downstream `sudoku_factory stats` + `verify` passed.
+
+## Phase 7: Google Colab Batch Scoring & Downstream Verification
+
+1. **Google Colab (`colab/run_colab_scoring.ipynb`)**:
+   - Open [colab/run_colab_scoring.ipynb](colab/run_colab_scoring.ipynb) with **Runtime → Change runtime type → CPU (High-RAM)** (Cell 2 enforces a GPU guard).
+   - Set `GIT_REPO_URL` (default `REPO_SOURCE = "git"`, or switch to `"drive"`), `INPUT_PATH` (single `.sdkb` file or shard directory on Drive), and `OUTPUT_DIR` (`VERIFY_ORACLE = True` by default).
+   - Run Cells 1–7 to compile with `g++ -O3 -march=native -std=c++20 -Wall -Wextra -Wpedantic -pthread`, pass the mandatory `2,000/2,000` parity gate, score shards with local SSD staging + atomic commit (`.csv` first, `.sdkb` marker last) + idempotent resume, and emit `bank_summary.json` / `bank_summary.md`.
+2. **Local Batch Orchestration & Downstream `sudoku_factory` Audit (`python/batch_runner.py`)**:
+   ```powershell
+   # Score a single .sdkb file or directory of shards (oracle ON by default, idempotent resume)
+   python python/batch_runner.py score --scorer cpp/build/sudoku-scorer.exe --input data/40k_test.sdkb --output-dir out/p7_40k_test --threads 0
+
+   # Generate bank_summary.json & bank_summary.md (supports offline --preview-thresh T2,T3,T4)
+   python python/batch_runner.py summarize --output-dir out/p7_40k_test
+
+   # Independent byte-exact audit + downstream sudoku-generator verification
+   python python/batch_runner.py verify --input data/40k_test.sdkb --output-dir out/p7_40k_test --generator-bin D:\projects\sudoku-generator --factory-sample 2000
+   ```
 
 ## Python Quickstart
 
@@ -179,4 +199,4 @@ python calibrate.py freeze-golden --calibration-csv ..\out\p4_calibration_5000.c
 - [x] **Phase 4:** Stratified 5,000-puzzle calibration (`upgrade_thresh=(0, 0, 8, 5, 9, 0)`), 40k SE-alignment benchmark (`Spearman = 0.9297`, `0` `hard`-bucket Tier 5 puzzles), and regenerated `golden_2000` parity contract (`dedup_mode = 0`, two-run identical SHA-256, pinning bits `0..10`, `12..27`, `31`)
 - [x] **Phase 5:** C++20 core (`CellMask`, `consteval` tables, `Board`, MRV oracle), `.sdkb` v1 atomic I/O, Tiers 1–3 detectors, CLI (`info`/`score`/`verify-parity`), and `1,511/1,511` Tier 1–3 golden parity (`0` warnings, `0` oracle violations)
 - [x] **Phase 6:** C++20 Tier 4 engine (flat per-thread `Tier4Workspace`, Unified BFS + CNL, `Grouped X-Chain`, `ALS-XZ`, `Sue de Coq`, CSR `ALS-XY-Wing`), lock-free `std::thread` chunk-stealing batch runner (`--threads 0` auto default), **2,000/2,000 bit-exact full golden parity** (`0` oracle violations, bit-identical ST/MT `.sdkb` SHA-256, `461–500 µs/puzzle` effective on 4T)
-- [ ] **Phase 7:** Google Colab High-RAM CPU sharded batch scoring & local verification
+- [x] **Phase 7:** Google Colab High-RAM CPU batch runner ([colab/run_colab_scoring.ipynb](colab/run_colab_scoring.ipynb)), shared atomic checkpointing & auditing CLI ([python/batch_runner.py](python/batch_runner.py)), unit tests, and end-to-end oracle + downstream `sudoku_factory` verification on `data/40k_test.sdkb` (40,000 records, 21.16 s on 4T, 0 oracle violations, 29/29 technique bits hit) & canonical `phase2_bank_003.sdkb` (`verify --sample 2000` passed)
