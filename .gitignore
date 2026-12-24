@@ -2,6 +2,11 @@
 data/
 out/
 
+# C++ build artifacts
+build/
+cpp/build/
+cpp/build-*/
+
 # Python artifacts
 __pycache__/
 *.py[cod]
