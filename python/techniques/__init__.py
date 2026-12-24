@@ -16,19 +16,29 @@ from techniques.tier2 import (
 from techniques.tier3 import (
     TIER3_DETECTORS,
     find_empty_rectangle,
+    find_finned_swordfish,
+    find_finned_x_wing,
     find_hidden_quad,
+    find_jellyfish,
     find_naked_quad,
     find_skyscraper,
     find_swordfish,
     find_two_string_kite,
     find_unique_rectangle,
     find_w_wing,
+    find_wxyz_wing,
     find_x_wing,
     find_xy_wing,
     find_xyz_wing,
     tier3_detectors,
 )
-from techniques.tier4 import TIER4_DETECTORS, build_aux_views
+from techniques.tier4 import (
+    TIER4_DETECTORS,
+    build_aux_views,
+    find_als_xy_wing,
+    find_grouped_x_chain,
+    find_sue_de_coq,
+)
 
 __all__ = [
     "find_full_house",
@@ -48,11 +58,18 @@ __all__ = [
     "find_w_wing",
     "find_xyz_wing",
     "find_swordfish",
+    "find_finned_x_wing",
+    "find_finned_swordfish",
+    "find_jellyfish",
     "find_unique_rectangle",
+    "find_wxyz_wing",
     "find_naked_quad",
     "find_hidden_quad",
     "TIER3_DETECTORS",
     "tier3_detectors",
+    "find_grouped_x_chain",
+    "find_sue_de_coq",
+    "find_als_xy_wing",
     "TIER4_DETECTORS",
     "build_aux_views",
 ]

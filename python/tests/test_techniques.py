@@ -12,21 +12,30 @@ from techniques.tier2 import (
 )
 from techniques.tier3 import (
     find_empty_rectangle,
+    find_finned_swordfish,
+    find_finned_x_wing,
     find_hidden_quad,
+    find_jellyfish,
     find_naked_quad,
     find_skyscraper,
     find_swordfish,
     find_two_string_kite,
     find_unique_rectangle,
     find_w_wing,
+    find_wxyz_wing,
     find_x_wing,
     find_xy_wing,
     find_xyz_wing,
 )
 from techniques.tier4 import (
+    _build_grouped_digit_graph,
+    _grouped_x_chain_endpoint_step,
     build_aux_views,
     find_aic,
+    find_als_xy_wing,
     find_als_xz,
+    find_grouped_x_chain,
+    find_sue_de_coq,
     find_x_chain,
     find_xy_chain,
 )
@@ -517,16 +526,16 @@ def test_ur_type1_type2_type4_and_4box_rejection() -> None:
     assert "Type 1" in step1.detail
 
     # UR Type 2: floor r1c1,r1c2 {1,2}; peering roofs r4c1,r4c2 {1,2,7}; target r4c5 has 7
-    vals2, cands2 = _blank_board(_mask(4, 5, 6))
+    vals2, cands2 = _blank_board(_mask(4, 5, 6, 8, 9))
     cands2[_rc(0, 0)] = _mask(1, 2)
     cands2[_rc(0, 1)] = _mask(1, 2)
     cands2[_rc(3, 0)] = _mask(1, 2, 7)
     cands2[_rc(3, 1)] = _mask(1, 2, 7)
     # Add extra 1 & 2 in row 3 and box 3 so UR Type 4 doesn't trigger during Type 2 negative test
-    cands2[_rc(3, 8)] = _mask(1, 2, 4, 5, 6)
-    cands2[_rc(4, 0)] = _mask(1, 2, 4, 5, 6)
+    cands2[_rc(3, 8)] = _mask(1, 2, 4, 5, 6, 8, 9)
+    cands2[_rc(4, 0)] = _mask(1, 2, 4, 5, 6, 8, 9)
     assert find_unique_rectangle(Board.from_candidates(vals2, cands2)) is None
-    cands2[_rc(3, 4)] = _mask(4, 7)
+    cands2[_rc(3, 4)] = _mask(4, 5, 6, 7, 8, 9)
     step2 = find_unique_rectangle(Board.from_candidates(vals2, cands2))
     assert step2 is not None
     assert step2.tech == Tech.UNIQUE_RECTANGLE
@@ -536,15 +545,15 @@ def test_ur_type1_type2_type4_and_4box_rejection() -> None:
     # UR Type 4 deterministic shared-unit order: roofs r4c1 & r4c2 share row 3 (u=3) AND box 3 (u=21)
     # Digit 1 is strong in box 3 (u=21) AND digit 2 is strong in row 3 (u=3).
     # Canonical ascending unit index order MUST pick row 3 (u=3) before box 3 (u=21), eliminating 1!
-    vals4b, cands4b = _blank_board(_mask(4, 5, 6))
+    vals4b, cands4b = _blank_board(_mask(4, 5, 6, 9))
     cands4b[_rc(0, 0)] = _mask(1, 2)
     cands4b[_rc(0, 1)] = _mask(1, 2)
     cands4b[_rc(3, 0)] = _mask(1, 2, 7)
     cands4b[_rc(3, 1)] = _mask(1, 2, 8)  # different extras -> not Type 2
     # Add digit 1 elsewhere in row 3 (outside box 3) so 1 is NOT strong in row 3, only in box 3
-    cands4b[_rc(3, 6)] = _mask(1, 4, 5, 6)
+    cands4b[_rc(3, 6)] = _mask(1, 4, 5, 6, 9)
     # Add digit 2 elsewhere in box 3 (outside row 3) so 2 is NOT strong in box 3, only in row 3
-    cands4b[_rc(4, 0)] = _mask(2, 4, 5, 6)
+    cands4b[_rc(4, 0)] = _mask(2, 4, 5, 6, 9)
     step4 = find_unique_rectangle(Board.from_candidates(vals4b, cands4b))
     assert step4 is not None
     assert step4.tech == Tech.UNIQUE_RECTANGLE
@@ -925,3 +934,981 @@ def test_tier4_lazy_aux_views() -> None:
     step = find_xy_chain(b, aux)
     assert step is not None
     assert aux.has_als is False
+
+
+# ---- Extended Tier 3 & Tier 4 Detectors ----
+
+
+def test_finned_and_sashimi_x_wing() -> None:
+    # 1. Row-based Finned X-Wing on d=5: r0={c0,c4}, r3={c0,c4,c2(fin in b3)} -> elim r4c0, r5c0
+    vals, cands = _blank_board(_mask(1, 2))
+    cands[_rc(0, 0)] |= BIT[5]
+    cands[_rc(0, 4)] |= BIT[5]
+    cands[_rc(3, 0)] |= BIT[5]
+    cands[_rc(3, 4)] |= BIT[5]
+    cands[_rc(3, 2)] |= BIT[5]  # fin in box 3 (stack 0)
+    # Negative: no target in box 3 on col 0
+    assert find_finned_x_wing(Board.from_candidates(vals, cands)) is None
+
+    cands[_rc(4, 0)] |= BIT[5]
+    cands[_rc(5, 0)] |= BIT[5]
+    step = find_finned_x_wing(Board.from_candidates(vals, cands))
+    assert step is not None
+    assert step.tech == Tech.FINNED_X_WING
+    assert step.tier == 3
+    assert "Finned X-Wing" in step.detail
+    assert step.eliminations == ((_rc(4, 0), 5), (_rc(5, 0), 5))
+
+    # 2. Row-based Sashimi X-Wing: remove (3,0) so cover col in fin box is absent on r_fin
+    cands_s = list(cands)
+    cands_s[_rc(3, 0)] &= ALL ^ BIT[5]
+    step_s = find_finned_x_wing(Board.from_candidates(vals, cands_s))
+    assert step_s is not None
+    assert step_s.tech == Tech.FINNED_X_WING
+    assert "Sashimi X-Wing" in step_s.detail
+    assert step_s.eliminations == ((_rc(4, 0), 5), (_rc(5, 0), 5))
+
+    # 3. Negative: fins span 2 stacks (c2 in stack 0 AND c7 in stack 2) -> None
+    #    (Also break col-based finned X-Wing on [c1, c5] by adding rows 7, 8 to col 4)
+    cands_2box = list(cands)
+    cands_2box[_rc(3, 7)] |= BIT[5]
+    cands_2box[_rc(7, 4)] |= BIT[5]
+    cands_2box[_rc(8, 4)] |= BIT[5]
+    assert find_finned_x_wing(Board.from_candidates(vals, cands_2box)) is None
+
+    # 4. Negative: fin in stack 2 (c7), but base cols {c0,c4} have no col in stack 2 (fast filter)
+    vals_ff, cands_ff = _blank_board(_mask(1, 2))
+    cands_ff[_rc(0, 0)] |= BIT[5]
+    cands_ff[_rc(0, 4)] |= BIT[5]
+    cands_ff[_rc(3, 0)] |= BIT[5]
+    cands_ff[_rc(3, 4)] |= BIT[5]
+    cands_ff[_rc(3, 7)] |= BIT[5]
+    cands_ff[_rc(4, 0)] |= BIT[5]
+    assert find_finned_x_wing(Board.from_candidates(vals_ff, cands_ff)) is None
+
+    # 5. Col-based Finned X-Wing on d=6: c0={r0,r4}, c3={r0,r4,r2(fin in b1)} -> elim r0c4, r0c5
+    vals_c, cands_c = _blank_board(_mask(1, 2))
+    cands_c[_rc(0, 0)] |= BIT[6]
+    cands_c[_rc(4, 0)] |= BIT[6]
+    cands_c[_rc(0, 3)] |= BIT[6]
+    cands_c[_rc(4, 3)] |= BIT[6]
+    cands_c[_rc(2, 3)] |= BIT[6]  # fin in band 0, box 1
+    cands_c[_rc(0, 4)] |= BIT[6]  # target in box 1 on row 0
+    cands_c[_rc(0, 5)] |= BIT[6]  # second target (also breaks row-based eligibility)
+    cands_c[_rc(4, 7)] |= BIT[6]  # break row 4 as clean row
+    step_c = find_finned_x_wing(Board.from_candidates(vals_c, cands_c))
+    assert step_c is not None
+    assert step_c.tech == Tech.FINNED_X_WING
+    assert "Finned X-Wing" in step_c.detail
+    assert step_c.eliminations == ((_rc(0, 4), 6), (_rc(0, 5), 6))
+
+
+def test_finned_and_sashimi_swordfish() -> None:
+    # 1. Row-based Finned Swordfish on d=5: r0={c0,c4}, r3={c4,c7}, r6={c0,c7,c2(fin)} -> elim r7c0, r8c0
+    vals, cands = _blank_board(_mask(1, 2))
+    cands[_rc(0, 0)] |= BIT[5]
+    cands[_rc(0, 4)] |= BIT[5]
+    cands[_rc(3, 4)] |= BIT[5]
+    cands[_rc(3, 7)] |= BIT[5]
+    cands[_rc(6, 0)] |= BIT[5]
+    cands[_rc(6, 7)] |= BIT[5]
+    cands[_rc(6, 2)] |= BIT[5]  # fin in box 6 (stack 0)
+    assert find_finned_swordfish(Board.from_candidates(vals, cands)) is None
+
+    cands[_rc(7, 0)] |= BIT[5]
+    cands[_rc(8, 0)] |= BIT[5]
+    step = find_finned_swordfish(Board.from_candidates(vals, cands))
+    assert step is not None
+    assert step.tech == Tech.FINNED_X_WING
+    assert step.tier == 3
+    assert "Finned Swordfish" in step.detail
+    assert step.eliminations == ((_rc(7, 0), 5), (_rc(8, 0), 5))
+
+    # 2. Sashimi Swordfish (drop (6,0))
+    cands_s = list(cands)
+    cands_s[_rc(6, 0)] &= ALL ^ BIT[5]
+    step_s = find_finned_swordfish(Board.from_candidates(vals, cands_s))
+    assert step_s is not None
+    assert step_s.tech == Tech.FINNED_X_WING
+    assert "Sashimi Swordfish" in step_s.detail
+    assert step_s.eliminations == ((_rc(7, 0), 5), (_rc(8, 0), 5))
+
+    # 3. Negative: fins in 2 stacks -> None
+    #    (Also break col-based finned swordfish on [c1, c5, c8] by expanding col 4 to 4 rows)
+    cands_bad = list(cands)
+    cands_bad[_rc(6, 5)] |= BIT[5]
+    cands_bad[_rc(1, 4)] |= BIT[5]
+    cands_bad[_rc(5, 4)] |= BIT[5]
+    assert find_finned_swordfish(Board.from_candidates(vals, cands_bad)) is None
+
+    # 4. Col-based Finned Swordfish on d=4
+    vals_c, cands_c = _blank_board(_mask(1, 2))
+    cands_c[_rc(0, 0)] |= BIT[4]
+    cands_c[_rc(4, 0)] |= BIT[4]
+    cands_c[_rc(4, 3)] |= BIT[4]
+    cands_c[_rc(7, 3)] |= BIT[4]
+    cands_c[_rc(0, 6)] |= BIT[4]
+    cands_c[_rc(7, 6)] |= BIT[4]
+    cands_c[_rc(2, 6)] |= BIT[4]  # fin in band 0, box 2
+    cands_c[_rc(0, 7)] |= BIT[4]  # target in box 2 on row 0
+    cands_c[_rc(0, 8)] |= BIT[4]  # second target
+    # Break row-based fish cleanly (row 0 has 4 cols, row 4 has 2, row 7 has 2, row 2 has 1)
+    cands_c[_rc(4, 8)] |= BIT[4]
+    cands_c[_rc(7, 8)] |= BIT[4]
+    # Add col 8 extra rows so col 8 isn't clean? col 8 has {0,4,7} which forms basic swordfish!
+    # Put extra 4s on col 1 & col 2 in row 4/7 instead of col 8:
+    vals_c, cands_c = _blank_board(_mask(1, 2))
+    cands_c[_rc(0, 0)] |= BIT[4]
+    cands_c[_rc(4, 0)] |= BIT[4]
+    cands_c[_rc(4, 3)] |= BIT[4]
+    cands_c[_rc(7, 3)] |= BIT[4]
+    cands_c[_rc(0, 6)] |= BIT[4]
+    cands_c[_rc(7, 6)] |= BIT[4]
+    cands_c[_rc(2, 6)] |= BIT[4]  # fin in band 0, box 2
+    cands_c[_rc(0, 7)] |= BIT[4]  # target in box 2 on row 0
+    cands_c[_rc(0, 8)] |= BIT[4]  # second target (row 0 now has 4 cols)
+    # Give row 4 and row 7 4 candidates each in distinct unused cols so no row-based fish exists
+    for col_extra in (1, 2):
+        cands_c[_rc(4, col_extra)] |= BIT[4]
+    for col_extra in (4, 5):
+        cands_c[_rc(7, col_extra)] |= BIT[4]
+    step_c = find_finned_swordfish(Board.from_candidates(vals_c, cands_c))
+    assert step_c is not None
+    assert step_c.tech == Tech.FINNED_X_WING
+    assert "Finned Swordfish" in step_c.detail
+    assert step_c.eliminations == ((_rc(0, 7), 4), (_rc(0, 8), 4))
+
+
+def test_jellyfish_row_col_and_negative() -> None:
+    # 1. Row-based 4x4 Jellyfish on d=5 in rows (0, 2, 5, 7) and cols (1, 3, 6, 8)
+    vals, cands = _blank_board(_mask(1, 2))
+    cands[_rc(0, 1)] |= BIT[5]
+    cands[_rc(0, 3)] |= BIT[5]
+    cands[_rc(2, 3)] |= BIT[5]
+    cands[_rc(2, 6)] |= BIT[5]
+    cands[_rc(5, 6)] |= BIT[5]
+    cands[_rc(5, 8)] |= BIT[5]
+    cands[_rc(7, 1)] |= BIT[5]
+    cands[_rc(7, 6)] |= BIT[5]
+    cands[_rc(7, 8)] |= BIT[5]
+    # Negative: no target outside base rows
+    assert find_jellyfish(Board.from_candidates(vals, cands)) is None
+
+    cands[_rc(1, 1)] |= BIT[5]
+    cands[_rc(8, 8)] |= BIT[5]
+    step = find_jellyfish(Board.from_candidates(vals, cands))
+    assert step is not None
+    assert step.tech == Tech.JELLYFISH
+    assert step.tier == 3
+    assert "Jellyfish" in step.detail
+    assert step.eliminations == ((_rc(1, 1), 5), (_rc(8, 8), 5))
+
+    # 2. Negative: add a 5th cover column in row 7 -> union has 5 cols != 4
+    cands_5 = list(cands)
+    cands_5[_rc(7, 4)] |= BIT[5]
+    assert find_jellyfish(Board.from_candidates(vals, cands_5)) is None
+
+    # 3. Col-based 4x4 Jellyfish on d=3 (break row-based eligibility via 5+ cands in cover rows)
+    vals2, cands2 = _blank_board(_mask(1, 2))
+    cands2[_rc(0, 1)] |= BIT[3]
+    cands2[_rc(2, 1)] |= BIT[3]
+    cands2[_rc(2, 3)] |= BIT[3]
+    cands2[_rc(5, 3)] |= BIT[3]
+    cands2[_rc(5, 6)] |= BIT[3]
+    cands2[_rc(7, 6)] |= BIT[3]
+    cands2[_rc(0, 8)] |= BIT[3]
+    cands2[_rc(7, 8)] |= BIT[3]
+    # Targets in row 0 outside cols {1,3,6,8} (also gives row 0 five candidates)
+    cands2[_rc(0, 0)] |= BIT[3]
+    cands2[_rc(0, 4)] |= BIT[3]
+    cands2[_rc(0, 7)] |= BIT[3]
+    step2 = find_jellyfish(Board.from_candidates(vals2, cands2))
+    assert step2 is not None
+    assert step2.tech == Tech.JELLYFISH
+    assert step2.eliminations == ((_rc(0, 0), 3), (_rc(0, 4), 3), (_rc(0, 7), 3))
+
+
+def test_ur_type3_pair_triple_guard_and_order() -> None:
+    # 1. UR Type 3 Naked Pair (m=1, k=2):
+    #    Floor r1c1,r1c2={1,2}; roofs r4c1={1,2,3}, r4c2={1,2,6}; partner r4c5={3,6}; target r4c8
+    #    Use 4-digit filler {4,5,8,9} (disjoint from {1,2,3,6,7}; union with extras >= 6 > 4).
+    vals, cands = _blank_board(_mask(4, 5, 8, 9))
+    cands[_rc(0, 0)] = _mask(1, 2)
+    cands[_rc(0, 1)] = _mask(1, 2)
+    cands[_rc(3, 0)] = _mask(1, 2, 3)
+    cands[_rc(3, 1)] = _mask(1, 2, 6)
+    # Break UR Type 4 in r4 and b4 by placing 1 & 2 outside roofs in both units
+    cands[_rc(3, 8)] = _mask(1, 2, 4, 5, 8, 9)
+    cands[_rc(4, 0)] = _mask(1, 2, 4, 5, 8, 9)
+    # Target cell r4c8 has extra digits 3, 6
+    cands[_rc(3, 7)] = _mask(3, 6, 4, 5, 8, 9)
+
+    # Negative (deadly-digit guard): partner r4c5 contains deadly digit 1 -> MUST NOT fire
+    cands[_rc(3, 4)] = _mask(1, 3, 6)
+    assert find_unique_rectangle(Board.from_candidates(vals, cands)) is None
+
+    # Positive (Naked Pair): partner r4c5={3,6} has no deadly digits -> eliminates 3,6 from r4c8
+    cands[_rc(3, 4)] = _mask(3, 6)
+    step = find_unique_rectangle(Board.from_candidates(vals, cands))
+    assert step is not None
+    assert step.tech == Tech.UNIQUE_RECTANGLE
+    assert step.tier == 3
+    assert "Type 3" in step.detail
+    assert step.eliminations == ((_rc(3, 7), 3), (_rc(3, 7), 6))
+
+    # 2. UR Type 3 Naked Triple (m=2, k=3): partners r4c5={3,7}, r4c6={6,7} -> elim 3,6,7 from r4c8
+    cands3 = list(cands)
+    cands3[_rc(3, 4)] = _mask(3, 7)
+    cands3[_rc(3, 5)] = _mask(6, 7)
+    cands3[_rc(3, 7)] = _mask(3, 6, 7, 4, 5, 8, 9)
+    step3 = find_unique_rectangle(Board.from_candidates(vals, cands3))
+    assert step3 is not None
+    assert "Type 3" in step3.detail
+    assert step3.eliminations == ((_rc(3, 7), 3), (_rc(3, 7), 6), (_rc(3, 7), 7))
+
+    # 3. Canonical order Type 3 beats Type 4 when both apply on the same board
+    cands_ord = list(cands)
+    cands_ord[_rc(3, 8)] = _mask(2, 4, 5, 8, 9)  # now digit 1 is strong in r4 -> Type 4 also valid!
+    step_ord = find_unique_rectangle(Board.from_candidates(vals, cands_ord))
+    assert step_ord is not None
+    assert "Type 3" in step_ord.detail
+
+
+def test_sue_de_coq_classic_extended_orphan_negative_and_tiebreak() -> None:
+    def _sdc_board(spec: dict[int, int]) -> Board:
+        vals = [9] * 81
+        cands = [BIT[9]] * 81
+        for cell, cm in spec.items():
+            vals[cell] = 0
+            cands[cell] = cm
+        return Board.from_candidates(vals, cands)
+
+    # 1. Classic 2-cell intersection SDC:
+    #    b0 / r0: I={r1c1,r1c2} cands={1,2,3,4}, L={r1c5}={1,2}, B={r2c1}={3,4}
+    base_spec = {
+        _rc(0, 0): _mask(1, 2, 3),
+        _rc(0, 1): _mask(2, 3, 4),
+        _rc(0, 4): _mask(1, 2),
+        _rc(1, 0): _mask(3, 4),
+    }
+    # Negative: no target in r0 or b0
+    b_neg = _sdc_board(base_spec)
+    assert find_sue_de_coq(b_neg, build_aux_views(b_neg)) is None
+
+    # Add line target r1c8 (has 1,2) and box target r3c3 (has 3,4)
+    pos_spec = dict(base_spec)
+    pos_spec[_rc(0, 7)] = _mask(1, 2, 7, 8)
+    pos_spec[_rc(2, 2)] = _mask(3, 4, 7, 8)
+    b = _sdc_board(pos_spec)
+    step = find_sue_de_coq(b, build_aux_views(b))
+    assert step is not None
+    assert step.tech == Tech.SUE_DE_COQ
+    assert step.tier == 4
+    assert step.eliminations == (
+        (_rc(0, 7), 1),
+        (_rc(0, 7), 2),
+        (_rc(2, 2), 3),
+        (_rc(2, 2), 4),
+    )
+
+    # 2. Negative: C_L & C_B != 0 (digit 3 shared between L and B)
+    sh_spec = dict(pos_spec)
+    sh_spec[_rc(0, 4)] = _mask(1, 2, 3)
+    b_sh = _sdc_board(sh_spec)
+    assert find_sue_de_coq(b_sh, build_aux_views(b_sh)) is None
+
+    # 3. Extended SDC (extra candidate 5 outside C_I inside 2-cell L):
+    #    I={r1c1,r1c2} {1,2,3,4}, L={r1c4={1,5}, r1c5={2,5}} (c_l={1,2,5}, |c_l\c_i|=1 <= sl-1),
+    #    B={r2c1}={3,4} -> |U|=5 = 2+2+1 -> elim {1,2,5} from r1c9 and {3,4} from r3c2
+    ext_spec = {
+        _rc(0, 0): _mask(1, 2, 3),
+        _rc(0, 1): _mask(2, 3, 4),
+        _rc(0, 3): _mask(1, 5),
+        _rc(0, 4): _mask(2, 5),
+        _rc(1, 0): _mask(3, 4),
+        _rc(0, 8): _mask(1, 5, 7, 8),
+        _rc(2, 1): _mask(4, 7, 8),
+    }
+    be = _sdc_board(ext_spec)
+    step_e = find_sue_de_coq(be, build_aux_views(be))
+    assert step_e is not None
+    assert step_e.tech == Tech.SUE_DE_COQ
+    assert step_e.eliminations == ((_rc(0, 8), 1), (_rc(0, 8), 5), (_rc(2, 1), 4))
+
+    # 4. Orphan intersection digit elimination (3-cell I={1,2,3,4,5}, L={1,2}, B={3,4}, orphan=5):
+    orp_spec = {
+        _rc(0, 0): _mask(1, 2, 5),
+        _rc(0, 1): _mask(2, 3, 5),
+        _rc(0, 2): _mask(3, 4, 5),
+        _rc(0, 4): _mask(1, 2),
+        _rc(1, 0): _mask(3, 4),
+        _rc(0, 8): _mask(5, 7, 8),
+        _rc(2, 1): _mask(5, 7, 8),
+    }
+    bo = _sdc_board(orp_spec)
+    step_o = find_sue_de_coq(bo, build_aux_views(bo))
+    assert step_o is not None
+    assert step_o.tech == Tech.SUE_DE_COQ
+    assert step_o.eliminations == ((_rc(0, 8), 5), (_rc(2, 1), 5))
+
+    # 5. Canonical enumeration order tie-break: size-1 L at later cell (r1c7={1,2}) MUST beat
+    #    size-2 extended L at earlier cells (r1c4={1,5}, r1c5={2,5}) because sizes run 1 -> 2 -> 3
+    tb_spec = dict(ext_spec)
+    tb_spec[_rc(0, 6)] = _mask(1, 2)
+    btb = _sdc_board(tb_spec)
+    step_tb = find_sue_de_coq(btb, build_aux_views(btb))
+    assert step_tb is not None
+    assert "L=[r1c7]" in step_tb.detail
+
+
+def test_als_xy_wing_external_pivot_target_and_negatives() -> None:
+    # Use 6-digit filler {4,5,6,7,8,9} (or ALL) so untouched filler cells never form ALSs (max 5 cands).
+    # 1. External target + size-1/2 ALS-XY-Wing:
+    vals, cands = _blank_board(_mask(4, 5, 6, 7, 8, 9))
+    cands[_rc(0, 0)] = _mask(1, 3)
+    cands[_rc(0, 1)] = _mask(2, 3)
+    cands[_rc(0, 4)] = _mask(1, 3)
+    cands[_rc(3, 1)] = _mask(2, 3)
+    cands[_rc(3, 4)] = _mask(3, 4, 5, 6, 7, 8)
+    b = Board.from_candidates(vals, cands)
+    step = find_als_xy_wing(b, build_aux_views(b))
+    assert step is not None
+    assert step.tech == Tech.ALS_XY_WING
+    assert step.tier == 4
+    assert (_rc(3, 4), 3) in step.eliminations
+
+    # 2. Pure target-inside-pivot-C check (multi-cell ALSs; no external targets exist):
+    #    C = [r1c1={1,3,4}, r1c2={2,3,4}, r1c3={1,2,4}] (3 cells, {1,2,3,4})
+    #    A = [r1c5={1,3,5}, r1c6={1,3,5}] (2 cells, {1,3,5}, RCC x=1 with C in r1)
+    #    B = [r2c1={2,3,6}, r2c2={2,3,6}] (2 cells, {2,3,6}, RCC y=2 with C in b1)
+    #    Targets r1c1 & r1c2 (inside pivot C!) see A (r1) and B (b1) on z=3 -> eliminated!
+    vals_p, cands_p = _blank_board(ALL)
+    cands_p[_rc(0, 0)] = _mask(1, 3, 4)
+    cands_p[_rc(0, 1)] = _mask(2, 3, 4)
+    cands_p[_rc(0, 2)] = _mask(1, 2, 4)
+    cands_p[_rc(0, 4)] = _mask(1, 3, 5)
+    cands_p[_rc(0, 5)] = _mask(1, 3, 5)
+    cands_p[_rc(1, 0)] = _mask(2, 3, 6)
+    cands_p[_rc(1, 1)] = _mask(2, 3, 6)
+    bp = Board.from_candidates(vals_p, cands_p)
+    step_p = find_als_xy_wing(bp, build_aux_views(bp))
+    assert step_p is not None
+    assert step_p.tech == Tech.ALS_XY_WING
+    assert (_rc(0, 0), 3) in step_p.eliminations
+    assert (_rc(0, 1), 3) in step_p.eliminations
+
+    # 3. Negative: A and B share ONLY the same single RCC x==y==1 with C -> None
+    vals_n, cands_n = _blank_board(_mask(4, 5, 6, 7, 8, 9))
+    cands_n[_rc(0, 0)] = _mask(1, 4)  # C
+    cands_n[_rc(0, 4)] = _mask(1, 3)  # A: RCC={1} with C
+    cands_n[_rc(3, 0)] = _mask(1, 3)  # B: RCC={1} with C (same single RCC!)
+    cands_n[_rc(3, 4)] = _mask(3, 4, 5, 6, 7, 8)
+    bn = Board.from_candidates(vals_n, cands_n)
+    assert find_als_xy_wing(bn, build_aux_views(bn)) is None
+
+    # 4. Negative: z equals the only RCC (A={1,5}, B={1,2}, C={1,2}, target has 1 -> rx=0)
+    vals_n2, cands_n2 = _blank_board(_mask(4, 5, 6, 7, 8, 9))
+    cands_n2[_rc(0, 0)] = _mask(1, 2)
+    cands_n2[_rc(0, 4)] = _mask(1, 5)
+    cands_n2[_rc(3, 0)] = _mask(1, 2)
+    cands_n2[_rc(3, 4)] = _mask(1, 4, 5, 6, 7, 8)
+    bn2 = Board.from_candidates(vals_n2, cands_n2)
+    assert find_als_xy_wing(bn2, build_aux_views(bn2)) is None
+
+
+def test_grouped_x_chain_positive_overlap_dedup_tiebreak_and_self_confirm() -> None:
+    import scorer as scorer_mod
+    from defs import ScorerConfig, Step
+    from sdkb_io import parse_grid_str
+
+    # 1. Single-to-group len=3 Grouped X-Chain on d=5 where plain find_x_chain returns None:
+    #    r1 = {r1c1, r1c5, r1c6} -> strong r1c1 = [r1c5/r1c6]
+    #    b2 = {r1c5, r1c6, r2c4, r3c4, r3c6} -> weak [r1c5/r1c6] - [r2c4/r3c4]
+    #    c4 = {r2c4, r3c4, r7c4} -> strong [r2c4/r3c4] = r7c4
+    #    Target: r7c1 sees both r1c1 (c1) and r7c4 (r7) -> r7c1 != 5!
+    #    Add neutral cells so no unit has count == 2 (plain X-Chain impossible).
+    cells_len3 = [
+        _rc(0, 0), _rc(0, 4), _rc(0, 5),              # r1 = 3
+        _rc(1, 3), _rc(2, 3), _rc(2, 5),              # b2 = 5
+        _rc(6, 3), _rc(6, 0),                         # c4 = 3, target r7c1
+        # Break any count==2 units cleanly without touching r1 or c4:
+        _rc(1, 0), _rc(1, 1),                         # r2=3, b1=3, c1=3
+        _rc(2, 1), _rc(2, 8), _rc(3, 1),              # c2=3, r3=4 (no grouped strong link in r3)
+        _rc(3, 4), _rc(4, 4),                         # c5=3
+        _rc(4, 5),                                    # c6=3
+        _rc(6, 8), _rc(7, 8), _rc(8, 8),              # r7=3, c9=3, b9=3
+        _rc(7, 1), _rc(8, 1),                         # b7=3
+        _rc(7, 4), _rc(8, 5),                         # b8=3
+        _rc(3, 2), _rc(4, 2), _rc(5, 2),              # b4=4, r4=3, r5=3
+    ]
+    b_g3 = _single_digit_board(5, cells_len3)
+    assert find_x_chain(b_g3, build_aux_views(b_g3)) is None
+    step3 = find_grouped_x_chain(b_g3, build_aux_views(b_g3))
+    assert step3 is not None
+    assert step3.tech == Tech.X_CHAIN
+    assert step3.tier == 4
+    assert "Grouped X-Chain" in step3.detail
+    assert "[len=3]" in step3.detail
+    assert (_rc(6, 0), 5) in step3.eliminations
+
+    # 2. Negative: remove target r7c1 and verify no grouped elimination remains
+    #    (keep neutral cells in a clean board with no grouped strong links)
+    b_neg = _single_digit_board(
+        5,
+        [
+            _rc(0, 0), _rc(0, 4), _rc(0, 8),
+            _rc(4, 0), _rc(4, 4), _rc(4, 8),
+            _rc(8, 0), _rc(8, 4), _rc(8, 8),
+        ],
+    )
+    assert find_grouped_x_chain(b_neg, build_aux_views(b_neg)) is None
+
+    # 3. Overlapping group endpoints (s=[r8c4/r8c5], t=[r8c5/r9c5], sharing r8c5):
+    #    r8: [r8c4/r8c5] = r8c7 (strong)
+    #    c7: r8c7 - r3c7 (weak; extra r5c7 breaks c7 strong)
+    #    b3: r3c7 = r1c8 (strong)
+    #    r1: r1c8 - r1c5 (weak; extra r1c1 breaks r1 strong)
+    #    c5: r1c5 = [r8c5/r9c5] (strong)
+    #    Target: r9c4 (in b8, sees both [r8c4/r8c5] and [r8c5/r9c5]) -> r9c4 != 2!
+    cells_ov = [
+        _rc(7, 3), _rc(7, 4), _rc(7, 6),              # r8 = 3 -> [r8c4/r8c5] = r8c7
+        _rc(2, 6), _rc(4, 6),                         # c7 = 3 -> r8c7 - r3c7
+        _rc(0, 7),                                    # b3 = 2 -> r3c7 = r1c8
+        _rc(0, 4), _rc(0, 0),                         # r1 = 3 -> r1c8 - r1c5
+        _rc(8, 4),                                    # c5 = 3 -> r1c5 = [r8c5/r9c5]
+        _rc(8, 3),                                    # target r9c4 in b8!
+        # Break incidental strong links in other units without touching r8, b3, c5:
+        _rc(2, 0), _rc(2, 1), _rc(1, 2),              # r3=3, b1=4 (no partition), c3=3
+        _rc(4, 0), _rc(4, 1),                         # r5=3, c1=3, b4=2->add (5,1)
+        _rc(5, 1), _rc(5, 7), _rc(5, 8),              # c2=3, b4=3, r6=3
+        _rc(4, 7),                                    # c8=3, b6=3
+        _rc(8, 0), _rc(8, 8),                         # r9=4 (no grouped strong link in r9)
+        _rc(3, 3), _rc(5, 3),                         # c4=4, b5=2->add (3,5)
+        _rc(3, 5), _rc(3, 2),                         # r4=3, b5=3
+        _rc(6, 7), _rc(6, 8), _rc(6, 2),              # r7=3, b9=3
+    ]
+    b_ov = _single_digit_board(2, cells_ov)
+    step_ov = find_grouped_x_chain(b_ov, build_aux_views(b_ov))
+    assert step_ov is not None
+    assert step_ov.tech == Tech.X_CHAIN
+    assert "Grouped X-Chain" in step_ov.detail
+    assert "[len=5]" in step_ov.detail
+    assert (_rc(8, 3), 2) in step_ov.eliminations
+
+    # 4. strong_adj deduplication & ascending sort when a line and box coincide:
+    #    r1 and b1 both have ONLY {r1c1, r1c2, r1c3} for d=7 -> strong link discovered twice!
+    b_dup = _single_digit_board(7, [_rc(0, 0), _rc(0, 1), _rc(0, 2)])
+    aux_dup = build_aux_views(b_dup)
+    nodes_d, _, _, strong_d, weak_d = _build_grouped_digit_graph(
+        b_dup, 7, aux_dup.graph().cand_cells_mask[7]
+    )
+    for adj in strong_d:
+        assert len(adj) == len(set(adj)), "strong_adj must be deduplicated"
+        assert list(adj) == sorted(adj), "strong_adj must be strictly ascending"
+    for adj in weak_d:
+        assert len(adj) == len(set(adj)), "weak_adj must be deduplicated"
+        assert list(adj) == sorted(adj), "weak_adj must be strictly ascending"
+    # Node 0 is (r1c1,) and group (r1c2, r1c3) is not formed (all 3 cells form 1 group),
+    # verify strong link count between (r1c1,) and no duplicates exist across all nodes.
+    assert (_rc(0, 0), _rc(0, 1), _rc(0, 2)) in nodes_d
+
+    # 2-cell coincidence: r1 and b1 both have ONLY {r1c1, r1c2} -> strong link (0, 1) found twice
+    b_dup2 = _single_digit_board(7, [_rc(0, 0), _rc(0, 1)])
+    aux_dup2 = build_aux_views(b_dup2)
+    _, _, _, strong_d2, _ = _build_grouped_digit_graph(
+        b_dup2, 7, aux_dup2.graph().cand_cells_mask[7]
+    )
+    assert strong_d2[0] == (1,)
+    assert strong_d2[1] == (0,)
+
+    # 5. Global shortest-odd-depth tie-break across digits + best_depth==1 early break:
+    #    Combine d=1 len=5 chain (from cells_ov) + d=5 len=3 chain (from cells_len3)
+    vals_tb, cands_tb = _blank_board(_mask(8, 9))
+    for c in cells_ov:
+        cands_tb[c] |= BIT[1]
+    for c in cells_len3:
+        cands_tb[c] |= BIT[5]
+    b_tb = Board.from_candidates(vals_tb, cands_tb)
+    step_tb = find_grouped_x_chain(b_tb, build_aux_views(b_tb))
+    assert step_tb is not None
+    assert "d=5" in step_tb.detail
+    assert "[len=3]" in step_tb.detail
+
+    # Add a depth-1 Pointing/Box-Line link on d=2 (r1={r1c1,r1c2} eliminating r2c1!=2) ->
+    # triggers best_depth == 1 early exit across remaining digits 3..9
+    cands_tb1 = list(cands_tb)
+    cands_tb1[_rc(0, 0)] |= BIT[2]
+    cands_tb1[_rc(0, 1)] |= BIT[2]
+    cands_tb1[_rc(1, 0)] |= BIT[2]
+    cands_tb1[_rc(3, 0)] |= BIT[2]  # break c1 strong link so r1c1=r1c2 eliminates r2c1!=2
+    b_tb1 = Board.from_candidates(vals_tb, cands_tb1)
+    step_tb1 = find_grouped_x_chain(b_tb1, build_aux_views(b_tb1))
+    assert step_tb1 is not None
+    assert "d=2" in step_tb1.detail
+    assert "[len=1]" in step_tb1.detail
+    assert (_rc(1, 0), 2) in step_tb1.eliminations
+
+    # 6. Both t == s self-confirmation branches (single-cell placement & group elimination)
+    #    plus scorer.py slow-path Tier 4 placement handling:
+    #    Construct a grouped digit graph with a single-cell self-confirming odd cycle
+    #    traversing a group node: r1c1 = [r1c5/r1c6] - r2c4 = r5c4 - r5c1 = r1c1 (len=5)
+    #    and a group-node self-confirming cycle on [r1c5/r1c6] (len=5) eliminating r2c5!=5.
+    b_sc = _single_digit_board(
+        5,
+        [
+            _rc(0, 0), _rc(0, 4), _rc(0, 5),  # r1: r1c1 = [r1c5/r1c6]
+            _rc(1, 3), _rc(1, 4),             # b2: r2c4 weak to [r1c5/r1c6], r2c5 sees [r1c5/r1c6]
+            _rc(1, 7), _rc(7, 4),             # break r2 and c5 pointing pairs inside b2
+            _rc(4, 3),                        # c4: r2c4 = r5c4
+            _rc(4, 0),                        # r5: r5c4 - r5c1; c1: r5c1 = r1c1
+        ],
+    )
+    aux_sc = build_aux_views(b_sc)
+    cand_m5 = aux_sc.graph().cand_cells_mask[5]
+    nodes_sc, nmask_sc, npeers_sc, _, _ = _build_grouped_digit_graph(b_sc, 5, cand_m5)
+    idx_single = nodes_sc.index((_rc(0, 0),))
+    idx_group = nodes_sc.index((_rc(0, 4), _rc(0, 5)))
+
+    # 6a. Single-cell t == s branch (len(nodes[s]) == 1 -> placements) traversing a group node
+    step_single_sc = _grouped_x_chain_endpoint_step(
+        5,
+        cand_m5,
+        nodes_sc,
+        nmask_sc,
+        npeers_sc,
+        idx_single,
+        idx_single,
+        5,
+        lambda: "r1c1 = [r1c5/r1c6] - r2c4 = r5c4 - r5c1 = r1c1",
+    )
+    assert step_single_sc is not None
+    assert step_single_sc.tech == Tech.X_CHAIN
+    assert step_single_sc.tier == 4
+    assert step_single_sc.placements == ((_rc(0, 0), 5),)
+    assert step_single_sc.eliminations == ()
+    assert "self-confirm r1c1=5" in step_single_sc.detail
+    assert "[r1c5/r1c6]" in step_single_sc.detail
+
+    # 6b. Group-node t == s branch (len(nodes[s]) >= 2 -> eliminations from node_peers[s])
+    step_group_sc = _grouped_x_chain_endpoint_step(
+        5,
+        cand_m5,
+        nodes_sc,
+        nmask_sc,
+        npeers_sc,
+        idx_group,
+        idx_group,
+        5,
+        lambda: "[r1c5/r1c6] - r2c4 = r5c4 - r5c1 = r1c1 = [r1c5/r1c6]",
+    )
+    assert step_group_sc is not None
+    assert step_group_sc.tech == Tech.X_CHAIN
+    assert step_group_sc.tier == 4
+    assert step_group_sc.placements == ()
+    assert (_rc(1, 3), 5) in step_group_sc.eliminations
+    assert (_rc(1, 4), 5) in step_group_sc.eliminations
+    assert "self-confirm [r1c5/r1c6]" in step_group_sc.detail
+
+    # 6c. Shortest-odd-depth dominance on b_sc: len=3 open chain r1c1=r5c1-r5c4=r2c4
+    #     eliminating [r1c5/r1c6] strictly beats the len=5 self-confirming cycle.
+    step_sc_dom = find_grouped_x_chain(b_sc, aux_sc)
+    assert step_sc_dom is not None
+    assert "[len=3]" in step_sc_dom.detail
+    assert (_rc(0, 4), 5) in step_sc_dom.eliminations
+    assert (_rc(0, 5), 5) in step_sc_dom.eliminations
+
+    # 6d. Verify scorer.py slow-path Tier 4 placement handling end-to-end with oracle ON
+    #     (places a true solution digit in a Tier 4 step, updates stalls[4], base_tier=4,
+    #     elim_steps, and passes _oracle_check + final solution check).
+    puzzle_37551 = parse_grid_str(
+        "050300409000007050400065021500000900097000130006000005960570003030400000705009040"
+    )
+    from board import solve_unique
+
+    sol_37551 = solve_unique(puzzle_37551)
+    assert sol_37551 is not None
+    emitted_once = False
+    orig_t4_dets = scorer_mod.tier4_detectors
+
+    def _patched_t4_dets(cfg: ScorerConfig):
+        real_dets = orig_t4_dets(cfg)
+
+        def _inject_single_sc(b: Board, aux) -> Step | None:
+            nonlocal emitted_once
+            if not emitted_once:
+                emitted_once = True
+                # Pick first empty cell and emit a Tier 4 self-confirm placement step
+                for c in range(81):
+                    if b.values[c] == 0:
+                        d_true = sol_37551[c]
+                        return Step(
+                            tech=Tech.X_CHAIN,
+                            tier=4,
+                            placements=((c, d_true),),
+                            detail=f"Grouped X-Chain d={d_true} self-confirm {c}={d_true} [len=5]",
+                        )
+            return None
+
+        return (_inject_single_sc,) + real_dets
+
+    scorer_mod.tier4_detectors = _patched_t4_dets
+    try:
+        res_sc = scorer_mod.score_puzzle(
+            puzzle_37551,
+            config=ScorerConfig(debug_verify_with_oracle=True, record_trace=True),
+            solution=sol_37551,
+        )
+    finally:
+        scorer_mod.tier4_detectors = orig_t4_dets
+
+    assert emitted_once is True
+    assert res_sc.solved is True
+    assert res_sc.base_tier == 4
+    assert res_sc.stalls[4] >= 1
+    assert res_sc.technique_mask & (1 << Tech.X_CHAIN)
+    assert any(
+        st.tier == 4 and len(st.placements) == 1 and "self-confirm" in st.detail
+        for st in (res_sc.trace or ())
+    )
+
+
+def test_wxyz_wing_positive_negative_and_quad_exclusion() -> None:
+    # Filler {5,6,7,8,9} has popcount 5 so filler cells can never act as pivot or wing (2..4).
+    vals, cands = _blank_board(_mask(5, 6, 7, 8, 9))
+    # Pivot r1c1={1,2,3,4}, wings r1c2={1,2}, r2c1={1,3}, r1c5={1,4}:
+    #   2 in {r1c1,r1c2} (peers), 3 in {r1c1,r2c1} (peers), 4 in {r1c1,r1c5} (peers),
+    #   1 in {r1c1,r1c2,r2c1,r1c5} (non-restricted: r2c1 and r1c5 do not see each other).
+    cands[_rc(0, 0)] = _mask(1, 2, 3, 4)
+    cands[_rc(0, 1)] = _mask(1, 2)
+    cands[_rc(1, 0)] = _mask(1, 3)
+    cands[_rc(0, 4)] = _mask(1, 4)
+
+    # 1. Negative: no target cell seeing all 4 z=1 cells
+    assert find_wxyz_wing(Board.from_candidates(vals, cands)) is None
+
+    # 2. Positive: target r1c3 (in r1 & b1) sees all 4 cells holding z=1 -> r1c3 != 1
+    cands[_rc(0, 2)] = _mask(1, 5, 6, 7, 8)
+    step = find_wxyz_wing(Board.from_candidates(vals, cands))
+    assert step is not None
+    assert step.tech == Tech.XYZ_WING
+    assert step.tier == 3
+    assert "WXYZ-Wing z=1" in step.detail
+    assert step.eliminations == ((_rc(0, 2), 1),)
+
+    # 3. Negative (2 non-restricted digits): add 4 to r2c1 -> both 1 and 4 are non-restricted
+    cands_2nr = list(cands)
+    cands_2nr[_rc(1, 0)] = _mask(1, 3, 4)
+    assert find_wxyz_wing(Board.from_candidates(vals, cands_2nr)) is None
+
+    # 4. Naked Quad exclusion (0 non-restricted digits): all 4 cells in box 1 -> must NOT fire
+    vals_nq, cands_nq = _blank_board(_mask(5, 6, 7, 8, 9))
+    cands_nq[_rc(0, 0)] = _mask(1, 2, 3, 4)
+    cands_nq[_rc(0, 1)] = _mask(1, 2)
+    cands_nq[_rc(1, 0)] = _mask(1, 3)
+    cands_nq[_rc(0, 2)] = _mask(1, 4)
+    cands_nq[_rc(1, 1)] = _mask(1, 5, 6, 7, 8)  # target in box 1
+    assert find_wxyz_wing(Board.from_candidates(vals_nq, cands_nq)) is None
+
+
+def test_ur_extended_type5_type6_hidden_ur_and_ul6() -> None:
+    from defs import ScorerConfig
+    from techniques.tier3 import tier3_detectors
+
+    # 1. UR Type 5 (diagonal 2-roof): rect (r1c1,r1c2,r4c1,r4c2), floors r1c2,r4c1={1,2},
+    #    roofs r1c1,r4c2={1,2,3}; targets r2c2 (b1 & c2) and r5c1 (b4 & c1) carry 3.
+    vals, cands = _blank_board(_mask(6, 7, 8, 9))
+    cands[_rc(0, 0)] = _mask(1, 2, 3)
+    cands[_rc(0, 1)] = _mask(1, 2)
+    cands[_rc(3, 0)] = _mask(1, 2)
+    cands[_rc(3, 1)] = _mask(1, 2, 3)
+    # Break Type 6 / Hidden UR strong links on r1, r4, c1, c2
+    cands[_rc(0, 8)] = _mask(1, 2, 6, 7, 8)
+    cands[_rc(3, 8)] = _mask(1, 2, 6, 7, 8)
+    cands[_rc(8, 0)] = _mask(1, 2, 6, 7, 8)
+    cands[_rc(8, 1)] = _mask(1, 2, 6, 7, 8)
+    cands[_rc(1, 1)] = _mask(3, 6, 7, 8)
+    cands[_rc(4, 0)] = _mask(3, 6, 7, 8)
+    step5d = find_unique_rectangle(Board.from_candidates(vals, cands))
+    assert step5d is not None
+    assert step5d.tech == Tech.UNIQUE_RECTANGLE
+    assert "UR Type 5" in step5d.detail
+    assert step5d.eliminations == ((_rc(1, 1), 3), (_rc(4, 0), 3))
+
+    # 2. UR Type 5 (3-roof): add extra 3 to r1c2 -> only r2c2 sees all 3 roofs
+    cands5t = list(cands)
+    cands5t[_rc(0, 1)] = _mask(1, 2, 3)
+    step5t = find_unique_rectangle(Board.from_candidates(vals, cands5t))
+    assert step5t is not None
+    assert "UR Type 5" in step5t.detail
+    assert step5t.eliminations == ((_rc(1, 1), 3),)
+
+    # 3. UR Type 6: canonical order (d_strong in (1,2) -> parallel rows before parallel cols)
+    vals6, cands6 = _blank_board(_mask(6, 7, 8, 9))
+    cands6[_rc(0, 0)] = _mask(1, 2)       # diagonal floor
+    cands6[_rc(3, 1)] = _mask(1, 2)       # diagonal floor
+    cands6[_rc(0, 1)] = _mask(1, 2, 3)    # diagonal roof
+    cands6[_rc(3, 0)] = _mask(1, 2, 4)    # diagonal roof (distinct extra -> no Type 5)
+    # Digit 1 strong in r1 & r4; digit 2 strong in c1 & c2 -> rows (r1,r4) on d=1 must fire first
+    cands6[_rc(8, 0)] = _mask(1, 6, 7, 8)
+    cands6[_rc(8, 1)] = _mask(1, 6, 7, 8)
+    cands6[_rc(0, 8)] = _mask(2, 6, 7, 8)
+    cands6[_rc(3, 8)] = _mask(2, 6, 7, 8)
+    step6r = find_unique_rectangle(Board.from_candidates(vals6, cands6))
+    assert step6r is not None
+    assert "UR Type 6" in step6r.detail
+    assert "strong 1 in r1,r4" in step6r.detail
+    assert step6r.eliminations == ((_rc(0, 1), 1), (_rc(3, 0), 1))
+
+    # Break row strong link on d=1 -> parallel cols (c1,c2) on d=2 fires
+    cands6c = list(cands6)
+    cands6c[_rc(0, 8)] = _mask(1, 2, 6, 7, 8)
+    step6c = find_unique_rectangle(Board.from_candidates(vals6, cands6c))
+    assert step6c is not None
+    assert "UR Type 6" in step6c.detail
+    assert "strong 2 in c1,c2" in step6c.detail
+    assert step6c.eliminations == ((_rc(0, 1), 2), (_rc(3, 0), 2))
+
+    # 4. Hidden UR (standard 3-roof + bivalue opp diagonal-floor orthogonal-strong-link case)
+    vals_h, cands_h = _blank_board(_mask(6, 7, 8, 9))
+    cands_h[_rc(0, 0)] = _mask(1, 2)       # floor
+    cands_h[_rc(0, 1)] = _mask(1, 2, 3)    # adj_c of r4c2
+    cands_h[_rc(3, 0)] = _mask(1, 2, 4)    # adj_r of r4c2
+    cands_h[_rc(3, 1)] = _mask(1, 2, 5)    # opp (3-roof)
+    # Digit 1 confined to {r4c2,r4c1} in r4 and {r4c2,r1c2} in c2; break r1, c1
+    cands_h[_rc(0, 8)] = _mask(1, 2, 6, 7, 8)
+    cands_h[_rc(8, 0)] = _mask(1, 2, 6, 7, 8)
+    cands_h[_rc(3, 8)] = _mask(2, 6, 7, 8)
+    cands_h[_rc(8, 1)] = _mask(2, 6, 7, 8)
+    step_h = find_unique_rectangle(Board.from_candidates(vals_h, cands_h))
+    assert step_h is not None
+    assert "Hidden UR" in step_h.detail
+    assert step_h.eliminations == ((_rc(3, 1), 2),)
+
+    # Bivalue opp case (no cands[opp] != pair_mask guard): opp r4c2={1,2}, UR Type 6 does NOT apply
+    cands_hb = list(cands_h)
+    cands_hb[_rc(3, 1)] = _mask(1, 2)
+    step_hb = find_unique_rectangle(Board.from_candidates(vals_h, cands_hb))
+    assert step_hb is not None
+    assert "Hidden UR" in step_hb.detail
+    assert step_hb.eliminations == ((_rc(3, 1), 2),)
+
+    # 5. 6-Cell Unique Loop (Types 1, 2 non-peering, 3, 4)
+    #    Valid 3-box 6-loop: r1c1 - r1c4 - r4c4 - r4c5 - r2c5 - r2c1 (every unit <= 1 per color)
+    loop6 = [_rc(0, 0), _rc(0, 3), _rc(3, 3), _rc(3, 4), _rc(1, 4), _rc(1, 0)]
+
+    # 5a. UL-6 Type 1 (1 roof at r4c5)
+    vals_u, cands_u = _blank_board(_mask(6, 7, 8, 9))
+    for c in loop6:
+        cands_u[c] = _mask(1, 2)
+    cands_u[_rc(3, 4)] = _mask(1, 2, 3)
+    step_u1 = find_unique_rectangle(Board.from_candidates(vals_u, cands_u))
+    assert step_u1 is not None
+    assert "Unique Loop (6) Type 1" in step_u1.detail
+    assert step_u1.eliminations == ((_rc(3, 4), 1), (_rc(3, 4), 2))
+
+    # 5b. UL-6 Type 2 (non-peering roofs r1c1 and r4c5 sharing extra 3)
+    cands_u2 = list(cands_u)
+    cands_u2[_rc(0, 0)] = _mask(1, 2, 3)
+    cands_u2[_rc(0, 4)] = _mask(3, 6, 7, 8)  # sees r1c1 (r1) and r4c5 (c5)
+    cands_u2[_rc(3, 0)] = _mask(3, 6, 7, 8)  # sees r1c1 (c1) and r4c5 (r4)
+    step_u2 = find_unique_rectangle(Board.from_candidates(vals_u, cands_u2))
+    assert step_u2 is not None
+    assert "Unique Loop (6) Type 2" in step_u2.detail
+    assert step_u2.eliminations == ((_rc(0, 4), 3), (_rc(3, 0), 3))
+
+    # 5c. UL-6 Type 3 (peering roofs r1c1={1,2,3}, r1c4={1,2,4}, partner r1c7={3,4}, target r1c9)
+    vals_u3, cands_u3 = _blank_board(_mask(6, 7, 8, 9))
+    for c in loop6:
+        cands_u3[c] = _mask(1, 2)
+    cands_u3[_rc(0, 0)] = _mask(1, 2, 3)
+    cands_u3[_rc(0, 3)] = _mask(1, 2, 4)
+    cands_u3[_rc(0, 6)] = _mask(3, 4)
+    cands_u3[_rc(0, 7)] = _mask(1, 2, 6, 7, 8)  # break UL-6 Type 4 in r1
+    cands_u3[_rc(0, 8)] = _mask(3, 4, 6, 7, 8)  # target in r1
+    step_u3 = find_unique_rectangle(Board.from_candidates(vals_u3, cands_u3))
+    assert step_u3 is not None
+    assert "Unique Loop (6) Type 3" in step_u3.detail
+    assert step_u3.eliminations == ((_rc(0, 8), 3), (_rc(0, 8), 4))
+
+    # 5d. UL-6 Type 4 (peering roofs r1c1, r1c4 with digit 1 confined to them in r1)
+    cands_u4 = list(cands_u3)
+    cands_u4[_rc(0, 6)] = _mask(6, 7, 8, 9)  # remove Type 3 partner
+    cands_u4[_rc(0, 7)] = _mask(2, 6, 7, 8)  # digit 1 strong in r1 on {r1c1,r1c4}
+    step_u4 = find_unique_rectangle(Board.from_candidates(vals_u3, cands_u4))
+    assert step_u4 is not None
+    assert "Unique Loop (6) Type 4" in step_u4.detail
+    assert step_u4.eliminations == ((_rc(0, 0), 2), (_rc(0, 3), 2))
+
+    # 5e. Negative (4 cells in one box: count_even[b1] == count_odd[b1] == 2 > 1 -> rejected!)
+    vals_4b, cands_4b = _blank_board(_mask(6, 7, 8, 9))
+    for c in (_rc(0, 0), _rc(0, 1), _rc(1, 1), _rc(1, 3), _rc(2, 3), _rc(2, 0)):
+        cands_4b[c] = _mask(1, 2)
+    cands_4b[_rc(2, 3)] = _mask(1, 2, 3)  # would trigger Type 1 if 4-in-one-box were accepted
+    assert find_unique_rectangle(Board.from_candidates(vals_4b, cands_4b)) is None
+
+    # 5f. Negative (unbalanced box color counts -> rejected!)
+    vals_unb, cands_unb = _blank_board(_mask(6, 7, 8, 9))
+    for c in (_rc(0, 0), _rc(0, 3), _rc(3, 3), _rc(3, 6), _rc(1, 6), _rc(1, 0)):
+        cands_unb[c] = _mask(1, 2)
+    cands_unb[_rc(3, 6)] = _mask(1, 2, 3)
+    assert find_unique_rectangle(Board.from_candidates(vals_unb, cands_unb)) is None
+
+    # 5g. --no-uniqueness gate excludes find_unique_rectangle cleanly
+    assert find_unique_rectangle not in tier3_detectors(ScorerConfig(allow_uniqueness=False))
+
+
+def test_continuous_nice_loop_x_xy_aic_and_grouped() -> None:
+    # 1. X-Chain Continuous Loop (4-node ring on d=5):
+    #    r1c1 = r1c5 - r4c5 = r4c1 - r1c1 -> eliminates BOTH r7c1!=5 and r8c5!=5 in one step
+    vals_x, cands_x = _blank_board(_mask(8, 9))
+    for c in (_rc(0, 0), _rc(0, 4), _rc(3, 4), _rc(3, 0), _rc(6, 0), _rc(7, 4)):
+        cands_x[c] |= BIT[5]
+    bx = Board.from_candidates(vals_x, cands_x)
+    step_x = find_x_chain(bx, build_aux_views(bx))
+    assert step_x is not None
+    assert step_x.tech == Tech.X_CHAIN
+    assert "Continuous Loop [len=4]" in step_x.detail
+    assert step_x.eliminations == ((_rc(6, 0), 5), (_rc(7, 4), 5))
+
+    # 2. XY-Chain Continuous Loop (8-node XY-Ring with non-bivalue targets on all 4 weak links):
+    #    r1c1={1,2}, r1c5={2,3}, r4c5={3,4}, r4c1={4,1}
+    vals_xy, cands_xy = _blank_board(_mask(7, 8, 9))
+    cands_xy[_rc(0, 0)] = _mask(1, 2)
+    cands_xy[_rc(0, 4)] = _mask(2, 3)
+    cands_xy[_rc(3, 4)] = _mask(3, 4)
+    cands_xy[_rc(3, 0)] = _mask(4, 1)
+    # Non-bivalue targets seeing each weak link
+    cands_xy[_rc(0, 7)] = _mask(2, 7, 8, 9)
+    cands_xy[_rc(7, 4)] = _mask(3, 7, 8, 9)
+    cands_xy[_rc(3, 7)] = _mask(4, 7, 8, 9)
+    cands_xy[_rc(7, 0)] = _mask(1, 7, 8, 9)
+    bxy = Board.from_candidates(vals_xy, cands_xy)
+    step_xy = find_xy_chain(bxy, build_aux_views(bxy))
+    assert step_xy is not None
+    assert step_xy.tech == Tech.XY_CHAIN
+    assert "Continuous Loop [len=8]" in step_xy.detail
+    assert step_xy.eliminations == (
+        (_rc(0, 7), 2),
+        (_rc(3, 7), 4),
+        (_rc(7, 0), 1),
+        (_rc(7, 4), 3),
+    )
+
+    # 3. AIC Continuous Nice Loop (peer-cell same-digit + same-cell reduction in one step):
+    #    r1c1(1) = r1c5(1) - r1c5(2) = r4c5(2) - r4c1(2) = r4c1(1) - r1c1(1)
+    vals_a, cands_a = _blank_board(_mask(7, 8, 9))
+    cands_a[_rc(0, 0)] = _mask(1, 8, 9)
+    cands_a[_rc(0, 4)] = _mask(1, 2, 7)      # same-cell weak link (1)-(2) -> eliminates 7!
+    cands_a[_rc(3, 4)] = _mask(2, 8, 9)
+    cands_a[_rc(3, 0)] = _mask(1, 2)         # bivalue strong link
+    cands_a[_rc(3, 7)] = _mask(2, 8, 9)      # peer target on weak link r4c5(2)-r4c1(2)
+    cands_a[_rc(7, 0)] = _mask(1, 8, 9)      # peer target on weak link r4c1(1)-r1c1(1)
+    ba = Board.from_candidates(vals_a, cands_a)
+    step_a = find_aic(ba, build_aux_views(ba))
+    assert step_a is not None
+    assert step_a.tech == Tech.AIC
+    assert "Continuous Loop [len=6]" in step_a.detail
+    assert step_a.eliminations == (
+        (_rc(0, 4), 7),
+        (_rc(3, 7), 2),
+        (_rc(7, 0), 1),
+    )
+
+    # 4. Grouped X-Chain Continuous Loop (4-node grouped ring on d=5):
+    #    r1c1 = [r1c4/r1c5] - [r2c4/r2c5] = r2c1 - r1c1
+    #    Eliminates BOTH r3c4!=5 (in b2) AND r3c1!=5, r7c1!=5 (in c1/b1) in one step!
+    vals_g, cands_g = _blank_board(_mask(8, 9))
+    for c in (
+        _rc(0, 0), _rc(0, 3), _rc(0, 4),  # r1: r1c1 = [r1c4/r1c5]
+        _rc(1, 0), _rc(1, 3), _rc(1, 4),  # r2: r2c1 = [r2c4/r2c5]
+        _rc(2, 3),                        # b2 target seeing [r1c4/r1c5] and [r2c4/r2c5]
+        _rc(2, 0), _rc(6, 0),             # c1/b1 targets seeing r1c1 and r2c1
+        _rc(6, 3), _rc(7, 3),             # break c4 strong links
+        _rc(6, 4), _rc(7, 4),             # break c5 strong links
+        _rc(2, 8),                        # break r3 strong links (1 cell in b3)
+        _rc(6, 7), _rc(6, 8),             # b9 / c8 / c9 / r7
+        _rc(7, 7), _rc(7, 8),             # b9 (2x2 -> no strong links)
+        _rc(4, 7),                        # break c8 strong link
+        _rc(7, 0), _rc(7, 1),             # break r8 and b7 strong links
+    ):
+        cands_g[c] |= BIT[5]
+    bg = Board.from_candidates(vals_g, cands_g)
+    step_g = find_grouped_x_chain(bg, build_aux_views(bg))
+    assert step_g is not None
+    assert step_g.tech == Tech.X_CHAIN
+    assert "Grouped X-Chain Continuous Loop d=5 [len=4]" in step_g.detail
+    assert (_rc(2, 0), 5) in step_g.eliminations
+    assert (_rc(2, 3), 5) in step_g.eliminations
+    assert (_rc(6, 0), 5) in step_g.eliminations
+
+    # 5. Non-simple repeated-node cycle rejection:
+    #    Build a minimal synthetic LinkGraph where s=n0 -> n1 -> n2 -> n3 -> n7 -> n8 -> n1 -> n4
+    #    repeats n1 (once ON at depth 1, once OFF at depth 6) while closing via n4-n0.
+    from techniques.tier4 import LinkGraph, NUM_NODES, _find_chain
+
+    n_nodes = NUM_NODES
+    s_cell = [() for _ in range(n_nodes)]
+    s_unit = [() for _ in range(n_nodes)]
+    s_all: list[tuple[int, ...]] = [() for _ in range(n_nodes)]
+    w_peer = [() for _ in range(n_nodes)]
+    w_biv = [() for _ in range(n_nodes)]
+    w_all_sets: list[set[int]] = [set() for _ in range(n_nodes)]
+
+    n0, n1, n2, n3, n4, n5, n6, n7, n8 = (
+        _rc(0, 0) * 9,
+        _rc(0, 1) * 9,
+        _rc(0, 2) * 9,
+        _rc(1, 2) * 9,
+        _rc(1, 0) * 9,
+        _rc(2, 0) * 9,  # target on (n0, n4)
+        _rc(0, 3) * 9,  # extra target on (n1, n2) — MUST NOT be emitted since loop is non-simple
+        _rc(4, 2) * 9,
+        _rc(4, 1) * 9,
+    )
+    # Strong links: n0=n1, n2=n3, n7=n8, n1=n4
+    s_all[n0] = (n1,)
+    s_all[n2] = (n3,)
+    s_all[n7] = (n8,)
+    s_all[n1] = (n4,)
+    # Weak links for BFS traversal (omit n4->n0 from BFS weak_all so n1 cannot self-confirm
+    # at depth 3; include (n0, n4) in weak_all_set so n0's depth-7 non-simple path directly
+    # exercises the len(set(path)) == len(path) guard and falls back to open-chain [len=7]).
+    for a_n, b_n in (
+        (n1, n2),
+        (n3, n7),
+        (n8, n1),
+        (n0, n5),
+        (n4, n5),
+        (n1, n6),
+        (n2, n6),
+    ):
+        w_all_sets[a_n].add(b_n)
+        w_all_sets[b_n].add(a_n)
+    # Populate weak_all_set with closing edge (n0,n4) and targets n5 (for n0,n4) & n6 (for n1,n2)
+    # so only the non-simple depth-7 path from n0 to n4 is productive, directly exercising the
+    # len(set(path)) == len(path) guard and open-chain fallback.
+    w_all_fsets: list[set[int]] = [set() for _ in range(n_nodes)]
+    for a_n, b_n in ((n0, n4), (n0, n5), (n4, n5), (n1, n6), (n2, n6)):
+        w_all_fsets[a_n].add(b_n)
+        w_all_fsets[b_n].add(a_n)
+
+    syn_graph = LinkGraph(
+        cand_cells_mask=(0,) * 10,
+        is_bivalue_cell=(False,) * 81,
+        strong_cell=tuple(s_cell),
+        strong_unit=tuple(s_unit),
+        strong_all=tuple(s_all),
+        weak_peer=tuple(w_peer),
+        weak_peer_set=tuple(frozenset() for _ in range(n_nodes)),
+        weak_bivalue_peer=tuple(w_biv),
+        weak_bivalue_peer_set=tuple(frozenset() for _ in range(n_nodes)),
+        weak_all=tuple(tuple(sorted(st)) for st in w_all_sets),
+        weak_all_set=tuple(frozenset(st) for st in w_all_fsets),
+    )
+    # BFS from n0: path [n0, n1, n2, n3, n7, n8, n1, n4] (depth 7) repeats n1 ->
+    # Continuous Loop upgrade MUST be rejected, falling back to open chain eliminating ONLY n5!
+    step_ns = _find_chain(syn_graph, "aic", max_depth=8)
+    assert step_ns is not None
+    assert "Continuous Loop" not in step_ns.detail
+    assert "[len=7]" in step_ns.detail
+    assert step_ns.eliminations == ((_rc(2, 0), 1),)

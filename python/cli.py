@@ -328,7 +328,7 @@ def cmd_score(args: argparse.Namespace) -> int:
         for tech in sorted(Tech, key=int):
             cnt = tech_hits[tech]
             t_bit = int(tech)
-            if cnt > 0 or (9 <= t_bit <= 19) or (22 <= t_bit <= 25) or t_bit == 31:
+            if cnt > 0 or (9 <= t_bit <= 27) or t_bit == 31:
                 print(f"  bit {t_bit:2d} {tech.name:<22}: {cnt:,}")
 
     if args.csv_out:

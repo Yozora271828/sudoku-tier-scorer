@@ -1,6 +1,6 @@
 # Sudoku Tier-Based Difficulty Scorer — Technical Design & Implementation Plan
 
-> **Document Version:** 1.3  
+> **Document Version:** 1.6  
 > **Workflow:** Python Prototype & Validation → C++20 Production Port → Google Colab Batch Execution  
 > **Target Protocol:** `.sdkb` v1 (60-byte `PuzzleRecord`, read-only bytes `0..50`, writable scorer payload bytes `51..59`)
 
@@ -68,13 +68,13 @@ flowchart TD
         T2Hit -- Yes --> T2Rec[Assert Safe Elim\nstalls[2]++, base_tier = max(base_tier, 2)\nSet mask bit, elim_steps++]
         T2Rec --> T1
 
-        T2Hit -- No --> T3[Scan Tier 3 — Fixed Cross-Unit Patterns:\nX-Wing, Skyscraper, 2-String Kite, ER,\nXY/XYZ/W-Wing, Swordfish, UR 1/2/4, Quads]
+        T2Hit -- No --> T3[Scan Tier 3 — Fixed Cross-Unit Patterns:\nX-Wing, Skyscraper, 2-String Kite, ER, XY/W/XYZ/WXYZ-Wing,\nSwordfish, Finned Fish, Jellyfish, UR 1-6/Hidden/UL-6, Quads]
         T3 --> T3Hit{Progress?}
         T3Hit -- Yes --> T3Rec[Assert Safe Elim\nstalls[3]++, base_tier = max(base_tier, 3)\nSet mask bit, elim_steps++]
         T3Rec --> T1
 
-        T3Hit -- No --> LazyBuild[Lazy Build Auxiliary Views:\nStrong/Weak Link Bipartite Graph + ALS List]
-        LazyBuild --> T4[Scan Tier 4 — Dynamic Chains & ALS:\nUnified BFS (X-Chain, XY-Chain, AIC), ALS-XZ]
+        T3Hit -- No --> LazyBuild[Lazy Build Auxiliary Views:\nLink Graph + ALS List + RCC Adjacency]
+        LazyBuild --> T4[Scan Tier 4 — Dynamic Chains, CNL, SDC & ALS:\nUnified BFS (X/Grouped X/XY/AIC + CNL), ALS-XZ, Sue de Coq, ALS-XY-Wing]
         T4 --> T4Hit{Progress?}
         T4Hit -- Yes --> T4Rec[Assert Safe Elim\nstalls[4]++, base_tier = max(base_tier, 4)\nSet mask bit, elim_steps++]
         T4Rec --> T1
@@ -121,8 +121,8 @@ To prevent tier inversion (e.g., a puzzle with many Tier 2 pairs jumping straigh
 | :--- | :--- | :--- | :--- |
 | **Tier 1** | Never upgrades | **1** | Pure singles puzzles remain Easy regardless of empty cell count. |
 | **Tier 2** | `stalls[2] >= 8` | **3** | Upgrades ~8.8% of Mode A / ~15.3% of 17-clue Tier 2 puzzles (near p90). |
-| **Tier 3** | `stalls[3] >= 5` | **4** | Upgrades ~6.3% of Mode A / ~1.1% of 17-clue Tier 3 puzzles (near p95). |
-| **Tier 4** | `stalls[4] >= 9` | **5** | Raised from provisional `3` (which upgraded 53.4% of Mode A T4 and inverted T4<T5) to `9`, yielding 14.7% Mode A / 7.3% 17-clue upgrades and a monotonic 105k projected tail (`T1 49.5% / T2 22.2% / T3 16.1% / T4 9.3% / T5 2.9%`). |
+| **Tier 3** | `stalls[3] >= 5` | **4** | Upgrades ~14.3% of Mode A / ~2.4% of 17-clue Tier 3 puzzles (near p90/p95). |
+| **Tier 4** | `stalls[4] >= 9` | **5** | Upgrades ~11.7% of Mode A / ~2.7% of 17-clue Tier 4 puzzles, yielding a monotonic 105k projected tail (`T1 49.5% / T2 22.2% / T3 17.7% / T4 8.8% / T5 1.9%`), `Spearman(SE, final_tier) = 0.9297`, `0` `hard`-bucket Tier 5 puzzles, and only `9` `T5 & SE < 7.0` puzzles across 40k SE benchmarks. |
 | **Tier 5** | Cutoff triggered | **5** | Unsolved after exhausting Tiers 1–4 (requires Forcing Chains / guessing). |
 
 > **Why thresholds are cheap to tune later:** Because we store `base_tier` and `stalls[base_tier]` directly inside the `.sdkb` 9-byte payload (and full `stalls[2..4]` in the companion CSV), adjusting thresholds later requires a 1-second Python script—not a full C++ re-run.
@@ -134,10 +134,25 @@ To prevent tier inversion (e.g., a puzzle with many Tier 2 pairs jumping straigh
 Bit indices (`0..31`) are the **frozen binary storage contract** for `technique_mask`. Execution order within each tier is governed by an explicit per-tier **`SCAN_ORDER` parity contract** (matched identically by Python and C++20):
 - **Tier 1:** `FULL_HOUSE → NAKED_SINGLE → HIDDEN_SINGLE` (or `HIDDEN_SINGLE → NAKED_SINGLE` when `hidden_single_first = true`).
 - **Tier 2:** `POINTING_PAIR_TRIPLE → BOX_LINE_REDUCTION → NAKED_PAIR → HIDDEN_PAIR → NAKED_TRIPLE → HIDDEN_TRIPLE`.
-- **Tier 3:** `X_WING (13) → SKYSCRAPER (12) → TWO_STRING_KITE (14) → EMPTY_RECTANGLE (15) → XY_WING (17) → W_WING (16) → XYZ_WING (19) → SWORDFISH (18) → UNIQUE_RECTANGLE (9: Type 1 → Type 2 → Type 4) → NAKED_QUAD (10) → HIDDEN_QUAD (11)` *(human cognitive order; `UNIQUE_RECTANGLE` omitted when `allow_uniqueness = false`; optional bits `20..21` deferred post-MVP).*
-- **Tier 4:** `X_CHAIN (22) → XY_CHAIN (23) → AIC (24) → ALS_XZ (25)` *(chain modes use shortest-chain-first branch-and-bound BFS minimizing odd link depth `1, 3, ..., <= max_aic_depth`, then smallest canonical start node `s`, then smallest end node `t >= s`; self-confirming odd cycles `t == s` emit `placements` in all three chain modes; `X_CHAIN`/`XY_CHAIN` traverse strictly digit-only / bivalue-peer edges respectively while non-self target eliminations intersect all board cells containing `d_s`; `AIC` eliminates `weak_all[s] ∩ weak_all[t]`; `ALS_XZ` enumerates disjoint ALSs of size `1..4` deduped and sorted by `(len(cells), cells)` and scans pairs in strict `for i in range(N): for j in range(i + 1, N)` order; optional bits `26..27` deferred post-MVP).*
+- **Tier 3:** `X_WING (13) → SKYSCRAPER (12) → TWO_STRING_KITE (14) → EMPTY_RECTANGLE (15) → XY_WING (17) → W_WING (16) → XYZ_WING (19) → SWORDFISH (18) → FINNED_X_WING (20) → FINNED_SWORDFISH (20) → JELLYFISH (21) → UNIQUE_RECTANGLE (9: UR Types 1–6 → Hidden UR → 6-Cell Unique Loop) → WXYZ_WING (19) → NAKED_QUAD (10) → HIDDEN_QUAD (11)` *(human cognitive order; `FINNED_X_WING` and `FINNED_SWORDFISH` share bit `20`, `XYZ_WING` and `WXYZ_WING` share bit `19`, and all uniqueness variants share bit `9`, each distinguished in `Step.detail`; `UNIQUE_RECTANGLE` omitted when `allow_uniqueness = false`).*
+- **Tier 4:** `X_CHAIN (22) → GROUPED_X_CHAIN (22) → XY_CHAIN (23) → AIC (24) → ALS_XZ (25) → SUE_DE_COQ (27) → ALS_XY_WING (26)` *(chain modes use shortest-chain-first branch-and-bound BFS minimizing odd link depth `1, 3, ..., <= max_aic_depth`, then smallest canonical start node `s`, then smallest end node `t >= s`, with zero-overhead Option A Continuous Nice Loop ring upgrades whenever `depth >= 3`, `t > s`, `t in weak_set[s]`, and the reconstructed path is a simple cycle; `X_CHAIN` and `GROUPED_X_CHAIN` share bit `22` and are distinguished in `Step.detail`; self-confirming odd cycles `t == s` emit `placements` for single-cell nodes and common-peer `eliminations` for group nodes; `X_CHAIN`/`XY_CHAIN` traverse strictly digit-only / bivalue-peer edges respectively while non-self target eliminations intersect all board cells containing `d_s`; `AIC` eliminates `weak_all[s] ∩ weak_all[t]`; `ALS_XZ` enumerates disjoint ALSs of size `1..4` deduped and sorted by `(len(cells), cells)` and scans pairs in strict `for i in range(N): for j in range(i + 1, N)` order; `SUE_DE_COQ` runs before `ALS_XY_WING` to avoid constructing the RCC adjacency graph when a lightweight box-line SDC exists).*
 
-| Tier | Bit | Technique Enum | Scan Order & Detection Notes | MVP Status |
+### Locked C++20 Parity Specifications for Extended Tier 3 & Tier 4 Detectors
+
+- **Finned / Sashimi Fish (`_finned_fish`, bit `20`):** Covers standard **single-fin-line** Finned and Sashimi X-Wing (`size = 2`) and Swordfish (`size = 3`) whose fins lie in a single box, explicitly excluding rare multi-fin-line same-box fish. Both sizes emit `Tech.FINNED_X_WING` (bit `20`). Scan order is digit `1..9`, row-based (`combinations` of active rows in ascending order, `r_fin` ascending) then col-based (transposed). After confirming all fins lie in one stack `s` (row-based) or band `b` (col-based), immediately `continue` if `(base_mask & stack_col_mask[s]) == 0` (or transposed band mask) as a zero-side-effect fast filter before scanning fin box `fb`.
+- **WXYZ-Wing (`find_wxyz_wing`, bit `19`):** Placed after `UNIQUE_RECTANGLE` and before `NAKED_QUAD`, sharing bit `19` (`Tech.XYZ_WING`) with `Step.detail = "WXYZ-Wing z=<z> ..."`. Covers all **pivot-based** WXYZ-Wings (Types 1–5 where pivot `p` sees 3 wings `w1 < w2 < w3`), explicitly excluding rare non-pivot 2+2 split bent quads. Scans `pivot in 0..80` (`2 <= POPCOUNT <= 4`), ascending `wings in PEERS[pivot]` with lossless pair-union prune `POPCOUNT[mp | cands[w]] <= 4`, nested triples `i < j < k` with mid-loop prune `POPCOUNT[mp | cands[w1] | cands[w2]] <= 4` and `POPCOUNT[u_mask] == 4`. Evaluates pairwise peerhood per digit `d in DIGITS_OF[u_mask]` via branchless bitmasks `(d_cells & ~PEER_MASK[c] & ~CELL_BIT[c]) != 0`, requiring **exactly 1 non-restricted digit `z`** (automatically excluding Naked Quads with 0 non-restricted digits), and eliminates `z` from common peers of all `z`-carrying cells in `quad` outside `quad`.
+- **Extended Uniqueness (`find_unique_rectangle`, bit `9`, gated by `allow_uniqueness`):** Strictly ordered `UR Type 1 → UR Type 2 → UR Type 3 → UR Type 4 → UR Type 5 → UR Type 6 → Hidden UR → 6-Cell Unique Loop (Types 1 → 2 → 3 → 4)`:
+  - **UR Type 3 (`_find_ur_type3`):** Over `UR_RECTS` and ascending shared units `u` (`0..26`), searches partner subset sizes `m in (1, 2, 3)` (Naked Pair/Triple/Quad of size `k = m + 1`) using ascending empty cells `p in UNITS[u]` strictly satisfying `(cands[p] & pair_mask) == 0`.
+  - **UR Type 5 (`_find_ur_type5`):** Diagonal 2-roof or 3-roof rectangles sharing the exact same single extra digit `x` (adjacent 2-roof pairs skipped as Type 2); eliminates `x` from common peers of all roofs outside `rect`.
+  - **UR Type 6 (`_find_ur_type6`):** 2 diagonal floors `{a, b}` and 2 diagonal roofs; locked inner check order: `d_strong in (a, b)` → parallel rows `(r1, r2)` first, then parallel cols `(c1, c2)`; eliminates `d_strong` from both roofs.
+  - **Hidden UR (`_find_hidden_ur`):** Over `UR_RECTS`, `(a, b)`, and `f_idx in 0..3` with `cands[rect[f_idx]] == pair_mask`, sets `opp = rect[3 - f_idx]` (**without** a `cands[opp] != pair_mask` guard, cleanly covering bivalue diagonal-floor orthogonal-strong-link cases too), `adj_r = rect[opp_idx ^ 1]`, `adj_c = rect[opp_idx ^ 2]`; for `keep_d, elim_d in ((a, b), (b, a))`, if `keep_d` is confined to `{opp, adj_r}` in `ROW[opp]` and `{opp, adj_c}` in `COL[opp]`, eliminates `(opp, elim_d)`.
+  - **6-Cell Unique Loop (`_find_unique_loop_6`):** Scans `1 <= a < b <= 9`, builds strictly ascending `pool` (`len >= 6`, fast guard `n_floors >= 4`) and strictly ascending peer adjacency `adj[c]`, and runs canonical 6-cycle DFS (`v0` minimum, `v1 < v5`, `roof_cnt <= 2`). Enforces the tightened exact deadly-pattern invariant **`count_even[u] == count_odd[u] and count_even[u] <= 1` for all `u in 0..26`** (rejecting invalid 4-in-one-box cycles and unbalanced colorings, while guaranteeing peering roofs have opposite parity). Checks Types `1 → 2` (peering or non-peering roofs) `→ 3` (peering roofs, `m in 1..3`) `→ 4` (peering roofs) per valid 6-loop.
+- **Deterministic BFS `parent` Recording & Continuous Nice Loop (CNL, Option A, bits `22` / `23` / `24`):** Inside both `_find_chain` (`X_CHAIN`, `XY_CHAIN`, `AIC`) and `find_grouped_x_chain`, every BFS level's frontier (both OFF `frontier` and ON `next_on`) MUST be sorted and expanded in **strictly ascending node-index order** (`next_on.sort()` and `next_off.sort()`), adjacency lists (`strong_adj`, `weak_adj`) are strictly ascending, and `parent_on[v]` / `parent_off[u]` is written **only on the first visit** to each `(node, polarity)` state and never overwritten. When checking ascending endpoints `t > s` at odd depth `depth >= 3`, if `t in weak_set[s]` and the reconstructed `parent` path `[v_0, ..., v_depth]` is a simple cycle (`len(set(path)) == len(path)`), compute the union of eliminations across **all `(depth + 1) // 2` weak links around the loop** (`(v_1, v_2), (v_3, v_4), ..., (v_depth, v_0)`), deduplicated and sorted ascending by `(cell, digit)`, and emit under the mode's existing bit (`22` / `23` / `24`) with `"Continuous Loop [len=<depth+1>]"` in `Step.detail`. Non-simple paths reject the ring upgrade and fall back to standard `(s, t)` open-chain eliminations.
+- **Grouped X-Chain (`find_grouped_x_chain`, bit `22`):** Runs immediately after `X_CHAIN`, sharing bit `22` (`Tech.X_CHAIN`) and emitting `"Grouped X-Chain d=<d> [len=<depth>] ..."` (or `"Grouped X-Chain Continuous Loop d=<d> [len=<depth+1>] ..."` on ring closure) in `Step.detail`. Reuses `ScorerConfig.max_aic_depth` (default `12`, odd link depths `1, 3, ..., 11`) and `aux.graph().cand_cells_mask[d]` (skipping digits with `< 2` candidate cells and breaking out of the outer digit loop immediately when `best_depth == 1`). Per digit `d in 1..9`, constructs canonical nodes `M <= 135`: single-cell nodes `(c,)` in ascending `0..80` order first, followed by 2- or 3-cell box-line mini-groups in canonical `(b in 0..8, u in BOX_ROWS[b] + BOX_COLS[b])` order (unique without deduplication). Strong links scan units `0..26` for disjoint pairs `(i, j)` with `(node_mask[i] | node_mask[j]) == u_mask`, explicitly deduplicated and sorted in ascending node-index order (`std::sort` + `std::unique` in C++20). Weak links connect disjoint pairs `(i, j)` with `(node_mask[j] & node_peers[i]) == node_mask[j]`, stored in ascending order. Global branch-and-bound BFS scans `d in 1..9`, `s in 0..M-1` (skipping empty `strong_adj[s]`), and ascending `t >= s` at odd depth `<= limit`: `t > s` checks CNL ring closure first (`depth >= 3`, `t in weak_set[s]`, simple cycle), else eliminates `node_peers[s] & node_peers[t] & ~(node_mask[s] | node_mask[t]) & cand_cells_mask[d]` (sound even when `s` and `t` overlap); `t == s` emits a placement for single-cell nodes or `node_peers[s] & ~node_mask[s] & cand_cells_mask[d]` eliminations for group nodes (note: under global shortest-odd-depth-first search, any odd cycle `s = ... = v_{2k-1} - v_{2k} = s` is mathematically dominated by its strictly shorter `depth - 2` open prefix eliminating `v_{2k}`, so retaining `t == s` matches `_find_chain` symmetrically with identical output).
+- **Sue de Coq (`find_sue_de_coq`, bit `27`):** Enumerates `b in 0..8`, `u in BOX_ROWS[b] + BOX_COLS[b]`, intersection size `si in (2, 3)` in lexicographic order. Keeps `line_rest` and `box_rest` strictly sorted in ascending cell index order (`0..80`), enumerates line subsets `L` and box subsets `B` in strict subset size order `1 → 2 → 3` with lexicographic `combinations`, and scans `L_list × B_list` in nested order. Supports classic and extended SDC (`POPCOUNT[c_l & ~c_i] <= sl - 1`, `POPCOUNT[c_b & ~c_i] <= sb - 1`, `(c_l & c_b) == 0`, `POPCOUNT[c_i | c_l | c_b] == si + sl + sb`) plus orphan intersection digit eliminations (`c_i & ~(c_l | c_b)`).
+- **ALS-XY-Wing (`find_als_xy_wing`, bit `26`):** Locked at full `max_als_xy_size = 4` (identical to `build_als_list` size `1..4`; no size cap required after benchmarking across 40,000 puzzles). Builds lazy `rcc_adj()` with lossless pruning `(a.any_peer_mask & b.cells_mask) == 0`, scans pivot `k in 0..N-1` and ascending neighbor pairs `(p1 < p2)` with lossless pruning `(A.any_peer_mask & B.any_peer_mask) == 0`, and permits valid `z` eliminations inside pivot `C` (`~(A.cells_mask | B.cells_mask)`).
+
+| Tier | Bit | Technique Enum | Scan Order & Detection Notes | Status |
 | :--- | :---: | :--- | :--- | :--- |
 | **1** | `0` | `FULL_HOUSE` | Any unit (row/col/box) with exactly 1 empty cell. | Required |
 | **1** | `1` | `NAKED_SINGLE` | Any empty cell with `popcount(cands[c]) == 1`. | Required |
@@ -148,7 +163,7 @@ Bit indices (`0..31`) are the **frozen binary storage contract** for `technique_
 | **2** | `6` | `HIDDEN_PAIR` | 2 digits in a unit confined to the exact same 2 cells (with extra candidates to strip). | Required |
 | **2** | `7` | `NAKED_TRIPLE` | 3 cells in a unit whose candidate union has popcount 3. | Required |
 | **2** | `8` | `HIDDEN_TRIPLE` | 3 digits in a unit confined to the exact same 3 cells. | Required |
-| **3** | `9` | `UNIQUE_RECTANGLE` | UR Type 1, Type 2, and Type 4 (guarded by `allow_uniqueness = true`). | Required |
+| **3** | `9` | `UNIQUE_RECTANGLE` | UR Types 1–6, Hidden UR, and 6-Cell Unique Loop (Types 1–4), guarded by `allow_uniqueness = true`. | Required |
 | **3** | `10` | `NAKED_QUAD` | 4 cells in a unit whose candidate union has popcount 4. | Required |
 | **3** | `11` | `HIDDEN_QUAD` | 4 digits in a unit confined to the exact same 4 cells. | Required |
 | **3** | `12` | `SKYSCRAPER` | Single-digit 2-row/2-col strong links sharing one aligned base; eliminate from peers of both roofs. | Required |
@@ -158,15 +173,15 @@ Bit indices (`0..31`) are the **frozen binary storage contract** for `technique_
 | **3** | `16` | `W_WING` | Two identical bivalue cells `{a, b}` linked by a strong link on `a` (or `b`). | Required |
 | **3** | `17` | `XY_WING` | Pivot `{x, y}` seeing wing1 `{x, z}` and wing2 `{y, z}` → eliminate `z` from common peers of wings. | Required |
 | **3** | `18` | `SWORDFISH` | 3×3 basic fish (rows→cols and cols→rows). | Required |
-| **3** | `19` | `XYZ_WING` | Pivot `{x, y, z}` seeing wing1 `{x, z}` and wing2 `{y, z}` → eliminate `z` from common peers of all 3. | Required |
-| **3** | `20` | `FINNED_X_WING` | Optional Tier 3 extension (Finned/Sashimi 2×2 fish). | Optional |
-| **3** | `21` | `JELLYFISH` | Optional Tier 3 extension (4×4 basic fish). | Optional |
-| **4** | `22` | `X_CHAIN` | Unified BFS chain engine restricted to single-digit strong/weak links. | Required |
-| **4** | `23` | `XY_CHAIN` | Unified BFS chain engine restricted to bivalue cells (`popcount == 2`). | Required |
-| **4** | `24` | `AIC` | Full Alternating Inference Chain via unified strong/weak bipartite BFS (max depth configurable, e.g., 12). | Required |
+| **3** | `19` | `XYZ_WING` | `XYZ-Wing` (`{x,y,z}` pivot + 2 wings) and pivot-based `WXYZ-Wing` (4 cells, 4 digits, 1 non-restricted `z`), distinguished in `Step.detail`. | Required |
+| **3** | `20` | `FINNED_X_WING` | Single-fin-line Finned/Sashimi X-Wing (`2×2`) and Swordfish (`3×3`), distinguished in `Step.detail`. | Required |
+| **3** | `21` | `JELLYFISH` | 4×4 basic fish (rows→cols and cols→rows). | Required |
+| **4** | `22` | `X_CHAIN` | Single-Digit X-Chains: Simple, Grouped (box-line mini-groups), and Continuous Loops, distinguished in `Step.detail`. | Required |
+| **4** | `23` | `XY_CHAIN` | Unified BFS chain engine restricted to bivalue cells (`popcount == 2`), including XY-Ring Continuous Loops. | Required |
+| **4** | `24` | `AIC` | Full Alternating Inference Chain and Continuous Nice Loops via unified strong/weak bipartite BFS (`max_aic_depth = 12`). | Required |
 | **4** | `25` | `ALS_XZ` | Almost Locked Sets XZ-Rule (singly & doubly linked; ALS size 1..4). | Required |
-| **4** | `26` | `ALS_XY_WING` | Optional Tier 4 extension (3-ALS wing). | Optional |
-| **4** | `27` | `SUE_DE_COQ` | Optional Tier 4 extension. | Optional |
+| **4** | `26` | `ALS_XY_WING` | 3-ALS XY-Wing over pairwise-disjoint ALSs (`size 1..4`) via lazy `rcc_adj()`. | Required |
+| **4** | `27` | `SUE_DE_COQ` | Classic & extended two-sector disjoint subsets (plus orphan intersection digit eliminations). | Required |
 | **5** | `28..30` | `RESERVED_FORCING` | Reserved for future Digit/Cell/Unit Forcing Chains. | Future |
 | **5** | `31` | `TIER5_CUTOFF` | Set when Tiers 1–4 are exhausted without solving the board. | Required |
 
@@ -256,8 +271,8 @@ sudoku-tier-scorer/
 │   ├── techniques/
 │   │   ├── tier1.py               # Full House, Naked/Hidden Single
 │   │   ├── tier2.py               # Pointing, Box/Line, Naked/Hidden Pair & Triple
-│   │   ├── tier3.py               # UR 1/2/4, Quads, Fish, Short Chains, Wings
-│   │   └── tier4.py               # Unified Strong/Weak Graph BFS (X/XY/AIC) + ALS-XZ
+│   │   ├── tier3.py               # Fish, Finned Fish, Jellyfish, Short Chains, Wings (XY/W/XYZ/WXYZ), UR 1-6/Hidden/UL-6, Quads
+│   │   └── tier4.py               # Unified Strong/Weak Graph BFS (X/Grouped X/XY/AIC + CNL), ALS-XZ, Sue de Coq, ALS-XY-Wing
 │   ├── scorer.py                  # Greedy Reset Loop, stall bucketing, upgrade rule
 │   ├── calibrate.py               # Phase 4: sample-run, analyze & freeze-golden
 │   ├── cli.py                     # CLI: info, selfcheck, score (.txt/.sdkb) & CSV export
@@ -279,7 +294,7 @@ sudoku-tier-scorer/
 │   │       ├── tier1.hpp          # Fast path
 │   │       ├── tier2.hpp          # Single-unit eliminations
 │   │       ├── tier3.hpp          # Cross-unit fixed patterns
-│   │       ├── tier4.hpp          # Unified BFS chains + ALS-XZ
+│   │       ├── tier4.hpp          # Unified BFS chains (+ Grouped X & CNL), ALS-XZ, SDC, ALS-XY-Wing
 │   │       └── engine.hpp         # Main Greedy Reset Loop & thread-pool shard runner
 │   ├── src/
 │   │   ├── main.cpp               # CLI: score, verify-parity, stats
@@ -388,11 +403,11 @@ sudoku-tier-scorer/
 ---
 
 ### Phase 6: C++20 Port — Tier 4, Multithreading & Full Parity Gate
-**Objective:** Port Tier 4 (Unified Chain BFS + ALS-XZ), add multi-threaded shard processing, and pass the 100% parity gate.
+**Objective:** Port the complete Tier 4 engine (Unified Chain BFS, Grouped X-Chain, Continuous Nice Loop, ALS-XZ, Sue de Coq, and ALS-XY-Wing), add multi-threaded shard processing, and pass the 100% parity gate.
 
 | Task ID | Deliverable | Concrete Implementation Details |
 | :--- | :--- | :--- |
-| **P6.1** | Tier 4 Port | Port `build_link_graph`, unified BFS (`X-Chain`, `XY-Chain`, `AIC`), and `ALS-XZ` using flat pre-allocated thread-local buffers (no per-puzzle `std::vector` churn). |
+| **P6.1** | Tier 4 Port | Port `build_link_graph`, unified BFS (`X-Chain`, `Grouped X-Chain`, `XY-Chain`, `AIC`, all with deterministic `parent` CNL ring upgrades), `ALS-XZ`, `Sue de Coq`, and `ALS-XY-Wing` using flat pre-allocated thread-local buffers (no per-puzzle `std::vector` churn). |
 | **P6.2** | Multi-Threaded Runner | Implement `std::thread` worker pool partitioning records across CPU cores (`std::thread::hardware_concurrency()`), writing results into a pre-allocated output buffer and flushing once per shard. |
 | **P6.3** | Full Parity Test | Run `test_parity` comparing C++20 output against `golden_2000_expected.csv`. |
 

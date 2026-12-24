@@ -25,7 +25,7 @@ class Tech(IntEnum):
     HIDDEN_TRIPLE = 8
 
     # Tier 3: Fixed Cross-Unit Patterns
-    UNIQUE_RECTANGLE = 9
+    UNIQUE_RECTANGLE = 9  # UR Types 1-6, Hidden UR & 6-Cell Unique Loop
     NAKED_QUAD = 10
     HIDDEN_QUAD = 11
     SKYSCRAPER = 12
@@ -35,14 +35,14 @@ class Tech(IntEnum):
     W_WING = 16
     XY_WING = 17
     SWORDFISH = 18
-    XYZ_WING = 19
-    FINNED_X_WING = 20
+    XYZ_WING = 19  # XYZ / WXYZ-Wing
+    FINNED_X_WING = 20  # Finned/Sashimi Fish (X-Wing & Swordfish)
     JELLYFISH = 21
 
     # Tier 4: Dynamic Chains & ALS
-    X_CHAIN = 22
-    XY_CHAIN = 23
-    AIC = 24
+    X_CHAIN = 22  # Single-Digit X-Chains (Simple, Grouped & Continuous Loop)
+    XY_CHAIN = 23  # XY-Chains & Continuous Loops
+    AIC = 24  # General AIC & Continuous Nice Loops
     ALS_XZ = 25
     ALS_XY_WING = 26
     SUE_DE_COQ = 27

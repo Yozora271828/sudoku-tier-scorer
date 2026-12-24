@@ -13,21 +13,19 @@ An offline human-logic Sudoku difficulty scorer built for the frozen [`.sdkb` v1
 
 ## Documentation
 
-- [docs/Design.md](docs/Design.md) — Full technical design (v1.3), technique catalogue, canonical scan orders, calibrated upgrade thresholds `(8, 5, 9)`, and 8-phase construction plan.
+- [docs/Design.md](docs/Design.md) — Full technical design (v1.6), technique catalogue, canonical scan orders, calibrated upgrade thresholds `(8, 5, 9)`, and 8-phase construction plan.
 - [docs/SDKB_FORMAT.md](docs/SDKB_FORMAT.md) — Frozen `.sdkb` v1 binary protocol specification and test vectors.
-- [golden/](golden/) — Frozen 2,000-puzzle `dedup_mode = 0` C++20 parity contract (`golden_2000.sdkb`, `golden_2000_expected.csv`, `golden_2000.meta.json`).
+- [golden/](golden/) — Frozen 2,000-puzzle `dedup_mode = 0` C++20 parity contract (`golden_2000.sdkb`, `golden_2000_expected.csv`, `golden_2000.meta.json`), regenerated with exemplars covering bits `0..10`, `12..27`, and `31`.
 
-## Implemented Techniques (Phases 0–3, MVP Complete)
+## Implemented Techniques (Full Tier 1–4 Catalogue + Tier 5 Cutoff)
 
-| Tier | Status | Canonical Scan Order (MVP) |
+| Tier | Status | Canonical Scan Order |
 | :---: | :---: | :--- |
 | **Tier 1** | Done | `FULL_HOUSE` (0) → `NAKED_SINGLE` (1) → `HIDDEN_SINGLE` (2) *(configurable via `--hidden-single-first`)* |
 | **Tier 2** | Done | `POINTING_PAIR_TRIPLE` (3) → `BOX_LINE_REDUCTION` (4) → `NAKED_PAIR` (5) → `HIDDEN_PAIR` (6) → `NAKED_TRIPLE` (7) → `HIDDEN_TRIPLE` (8) |
-| **Tier 3** | Done | `X_WING` (13) → `SKYSCRAPER` (12) → `TWO_STRING_KITE` (14) → `EMPTY_RECTANGLE` (15) → `XY_WING` (17) → `W_WING` (16) → `XYZ_WING` (19) → `SWORDFISH` (18) → `UNIQUE_RECTANGLE` (9: Types 1, 2, 4; `--no-uniqueness` toggle) → `NAKED_QUAD` (10) → `HIDDEN_QUAD` (11) |
-| **Tier 4** | Done | `X_CHAIN` (22) → `XY_CHAIN` (23) → `AIC` (24) → `ALS_XZ` (25) *(shortest-chain-first BFS, `--max-aic-depth`, singly & doubly linked ALS size 1..4)* |
-| **Tier 5** | Done | `TIER5_CUTOFF` (31) when all Tiers 1–4 stall |
-
-*(Optional post-MVP bits `20` `FINNED_X_WING`, `21` `JELLYFISH`, `26` `ALS_XY_WING`, and `27` `SUE_DE_COQ` are reserved in `Tech` and deferred.)*
+| **Tier 3** | Done | `X_WING` (13) → `SKYSCRAPER` (12) → `TWO_STRING_KITE` (14) → `EMPTY_RECTANGLE` (15) → `XY_WING` (17) → `W_WING` (16) → `XYZ_WING` (19) → `SWORDFISH` (18) → `FINNED_X_WING` (20: Finned/Sashimi X-Wing) → `FINNED_SWORDFISH` (20: Finned/Sashimi Swordfish) → `JELLYFISH` (21) → `UNIQUE_RECTANGLE` (9: UR Types 1–6, Hidden UR, 6-Cell Unique Loop; `--no-uniqueness` toggle) → `WXYZ_WING` (19) → `NAKED_QUAD` (10) → `HIDDEN_QUAD` (11) |
+| **Tier 4** | Done | `X_CHAIN` (22: Simple + CNL) → `GROUPED_X_CHAIN` (22: Box-Line Groups + CNL) → `XY_CHAIN` (23 + CNL) → `AIC` (24 + CNL) → `ALS_XZ` (25) → `SUE_DE_COQ` (27) → `ALS_XY_WING` (26) *(shortest-chain-first BFS with ring-aware Continuous Nice Loop upgrades, `--max-aic-depth`, classic/extended SDC, full size `1..4` ALS)* |
+| **Tier 5** | Done | `TIER5_CUTOFF` (31) when all Tiers 1–4 stall *(bits `28..30` reserved for future Forcing Chains)* |
 
 ## `.sdkb` Scorer Payload (Bytes `51..59`)
 
@@ -45,10 +43,10 @@ A puzzle upgrades by at most **+1 tier** when `stalls[base_tier] >= upgrade_thre
 | `base_tier` | Threshold | Upgrades To | Mode A Upgrade Rate | 17-Clue Upgrade Rate |
 | :---: | :---: | :---: | :---: | :---: |
 | **Tier 2** | `>= 8` | Tier 3 | `8.8%` | `15.3%` |
-| **Tier 3** | `>= 5` | Tier 4 | `6.3%` | `1.1%` |
-| **Tier 4** | `>= 9` | Tier 5 | `14.7%` | `7.3%` |
+| **Tier 3** | `>= 5` | Tier 4 | `14.3%` | `2.4%` |
+| **Tier 4** | `>= 9` | Tier 5 | `11.7%` | `2.7%` |
 
-105k full-bank weighted projection (`Low-Clue 46,301 / Mode A 46,957 / Mode B 11,742`): **`T1: 49.5% | T2: 22.2% | T3: 16.1% | T4: 9.3% | T5: 2.9%`**.
+105k full-bank weighted projection (`Low-Clue 46,301 / Mode A 46,957 / Mode B 11,742`): **`T1: 49.5% | T2: 22.2% | T3: 17.7% | T4: 8.8% | T5: 1.9%`**.
 
 ## Repository Layout
 
@@ -57,7 +55,7 @@ sudoku-tier-scorer/
 ├── .gitattributes             # Pins golden/ CSV/JSON to LF and .sdkb to binary
 ├── README.md
 ├── docs/
-│   ├── Design.md              # Technical design blueprint (v1.3)
+│   ├── Design.md              # Technical design blueprint (v1.6)
 │   └── SDKB_FORMAT.md         # Frozen .sdkb v1 specification
 ├── golden/                    # Frozen Stage A -> Stage B parity contract
 │   ├── golden_2000.sdkb       # 2,000 dedup_mode=0 unscored puzzles (120,032 B)
@@ -71,12 +69,12 @@ sudoku-tier-scorer/
 │   ├── techniques/
 │   │   ├── tier1.py           # Full House, Naked Single, Hidden Single
 │   │   ├── tier2.py           # Pointing, Box/Line, Naked/Hidden Pair & Triple
-│   │   ├── tier3.py           # Fish, Short Chains, Wings, UR (1/2/4), Quads
-│   │   └── tier4.py           # Lazy LinkGraph BFS (X/XY/AIC) + Singly/Doubly-Linked ALS-XZ
+│   │   ├── tier3.py           # Fish, Finned Fish, Jellyfish, Short Chains, Wings (XY/W/XYZ/WXYZ), UR 1-6/Hidden/UL-6, Quads
+│   │   └── tier4.py           # Lazy LinkGraph BFS (X/Grouped X/XY/AIC + CNL), ALS-XZ, Sue de Coq, ALS-XY-Wing
 │   ├── scorer.py              # Greedy reset loop, stall bucketing, upgrade rule
 │   ├── calibrate.py           # Phase 4: sample-run, analyze & freeze-golden
 │   ├── cli.py                 # CLI: info, selfcheck, score
-│   └── tests/                 # Unit, golden parity & oracle fuzz tests (59 tests)
+│   └── tests/                 # Unit, golden parity & oracle fuzz tests (72 tests)
 ├── data/                      # Local .sdkb test shards (git-ignored)
 └── out/                       # Scored shards & companion CSVs (git-ignored)
 ```
@@ -91,11 +89,11 @@ Runtime code uses **Python 3.11+ standard library only** (`pytest` is the only d
 # Install dev test runner
 python -m pip install -r python/requirements-dev.txt
 
-# Run fast unit & golden smoke tests (55 tests)
+# Run fast unit & golden smoke tests (68 tests)
 cd python
 python -m pytest -q -m "not slow"
 
-# Run full suite including golden_2000 full parity & 5,500-puzzle oracle fuzzing (59 tests)
+# Run full suite including golden_2000 full parity & 5,500-puzzle oracle fuzzing (72 tests)
 python -m pytest -q
 ```
 
@@ -130,8 +128,8 @@ python calibrate.py freeze-golden --calibration-csv ..\out\p4_calibration_5000.c
 
 - [x] **Phase 0:** Python foundation (`tables`, `board` + MRV oracle, `.sdkb` I/O, CLI `info`/`selfcheck`)
 - [x] **Phase 1:** Tier 1 (Fast Path), Tier 2 (Single-Unit Eliminations), Greedy Reset Loop, CLI `score`
-- [x] **Phase 2:** Tier 3 fixed cross-unit patterns (X-Wing, Skyscraper, 2-String Kite, Empty Rectangle, XY/W/XYZ-Wing, Swordfish, UR 1/2/4, Naked/Hidden Quads) — verified with 0 oracle failures across 2,000+ Mode A & Royle 17 puzzles
-- [x] **Phase 3:** Tier 4 unified strong/weak link BFS (`X-Chain`, `XY-Chain`, `AIC`) & singly/doubly-linked `ALS-XZ` + Tier 5 cutoff — verified with 0 oracle failures across 3,000 stratified puzzles (Mode B, Mode A, Royle 17)
-- [x] **Phase 4:** Stratified 5,000-puzzle calibration (`upgrade_thresh=(0, 0, 8, 5, 9, 0)`), threshold sweep, and frozen `golden_2000` parity contract (`dedup_mode = 0`, two-run identical SHA-256)
+- [x] **Phase 2:** Tier 3 fixed cross-unit patterns (X-Wing, Skyscraper, 2-String Kite, Empty Rectangle, XY/W/XYZ/WXYZ-Wing, Swordfish, Finned/Sashimi X-Wing & Swordfish, Jellyfish, UR 1–6 / Hidden UR / 6-Cell Unique Loop, Naked/Hidden Quads) — verified with 0 oracle failures across 2,000+ Mode A & Royle 17 puzzles
+- [x] **Phase 3:** Tier 4 unified strong/weak link BFS (`X-Chain`, `Grouped X-Chain`, `XY-Chain`, `AIC`, all with Continuous Nice Loop ring upgrades), singly/doubly-linked `ALS-XZ`, classic/extended `Sue de Coq`, and `ALS-XY-Wing` + Tier 5 cutoff — verified with 0 oracle failures across 3,000 stratified puzzles (Mode B, Mode A, Royle 17)
+- [x] **Phase 4:** Stratified 5,000-puzzle calibration (`upgrade_thresh=(0, 0, 8, 5, 9, 0)`), 40k SE-alignment benchmark (`Spearman = 0.9297`, `0` `hard`-bucket Tier 5 puzzles), and regenerated `golden_2000` parity contract (`dedup_mode = 0`, two-run identical SHA-256, pinning bits `0..10`, `12..27`, `31`)
 - [ ] **Phase 5–6:** C++20 zero-allocation port, multithreading & 100% bit-exact parity gate
 - [ ] **Phase 7:** Google Colab High-RAM CPU sharded batch scoring & local verification

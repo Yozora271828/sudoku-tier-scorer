@@ -1,6 +1,6 @@
 """Tier 3 (Fixed Cross-Unit Patterns) detectors.
 
-Finalized human-cognitive canonical scan order (Design.md §4, v1.1):
+Finalized human-cognitive canonical scan order (Design.md §4):
   1. X_WING            (bit 13)
   2. SKYSCRAPER        (bit 12)
   3. TWO_STRING_KITE   (bit 14)
@@ -9,9 +9,13 @@ Finalized human-cognitive canonical scan order (Design.md §4, v1.1):
   6. W_WING            (bit 16)
   7. XYZ_WING          (bit 19)
   8. SWORDFISH         (bit 18)
-  9. UNIQUE_RECTANGLE  (bit  9 — Type 1 -> Type 2 -> Type 4; gated by allow_uniqueness)
- 10. NAKED_QUAD        (bit 10 — reuses find_naked_subset(k=4), tier=3, single-unit scope)
- 11. HIDDEN_QUAD       (bit 11 — reuses find_hidden_subset(k=4), tier=3)
+  9. FINNED_X_WING     (bit 20 — Finned/Sashimi X-Wing)
+ 10. FINNED_SWORDFISH  (bit 20 — Finned/Sashimi Swordfish, shares bit 20)
+ 11. JELLYFISH         (bit 21 — 4x4 basic fish)
+ 12. UNIQUE_RECTANGLE  (bit  9 — UR Types 1-6, Hidden UR, 6-Cell Unique Loop; gated by allow_uniqueness)
+ 13. WXYZ_WING         (bit 19 — pivot-based 4-cell bent wing, shares bit 19 with XYZ-Wing)
+ 14. NAKED_QUAD        (bit 10 — reuses find_naked_subset(k=4), tier=3, single-unit scope)
+ 15. HIDDEN_QUAD       (bit 11 — reuses find_hidden_subset(k=4), tier=3)
 """
 
 from __future__ import annotations
@@ -24,17 +28,20 @@ from board import Board
 from defs import ScorerConfig, Step, Tech
 from tables import (
     ALL,
+    ALL_CELLS_MASK,
     BIT,
     BOX,
     BOX_COLS,
     BOX_ROWS,
     BOXES,
+    CELL_BIT,
     CELL_UNITS,
     COL,
     COLS,
     DIGITS_OF,
     LSB_DIGIT,
     N,
+    PEER_MASK,
     PEER_SET,
     PEERS,
     POPCOUNT,
@@ -50,17 +57,34 @@ from techniques.tier2 import find_hidden_subset, find_naked_subset
 Detector = Callable[[Board], Step | None]
 
 
+def _iter_cells_in_mask(mask: int):
+    """Yield cell indices 0..80 set in an 81-bit integer mask in ascending order."""
+    while mask:
+        lsb = mask & -mask
+        yield lsb.bit_length() - 1
+        mask ^= lsb
+
+
 # ---------------------------------------------------------------------------
-# Fish (X-Wing & Swordfish)
+# Fish (X-Wing, Swordfish, Jellyfish, Finned/Sashimi X-Wing & Swordfish)
 # ---------------------------------------------------------------------------
+
+# 9-bit stack column masks (also serve as band row masks in col-based orientation)
+_STACK_COL_MASKS: tuple[int, int, int] = (
+    0b000_000_111,
+    0b000_111_000,
+    0b111_000_000,
+)
 
 
 def _basic_fish(board: Board, size: int) -> Step | None:
-    """Detect basic size x size fish (size=2 X-Wing, size=3 Swordfish)."""
+    """Detect basic size x size fish (size=2 X-Wing, size=3 Swordfish, size=4 Jellyfish)."""
     if size == 2:
         tech, label = Tech.X_WING, "X-Wing"
     elif size == 3:
         tech, label = Tech.SWORDFISH, "Swordfish"
+    elif size == 4:
+        tech, label = Tech.JELLYFISH, "Jellyfish"
     else:
         raise ValueError(f"Unsupported fish size: {size}")
 
@@ -159,6 +183,213 @@ def find_x_wing(board: Board) -> Step | None:
 def find_swordfish(board: Board) -> Step | None:
     """Detect 3x3 basic fish (rows->cols, then cols->rows)."""
     return _basic_fish(board, size=3)
+
+
+def find_jellyfish(board: Board) -> Step | None:
+    """Detect 4x4 basic fish (rows->cols, then cols->rows)."""
+    return _basic_fish(board, size=4)
+
+
+def _finned_fish(board: Board, size: int) -> Step | None:
+    """Detect standard single-fin-line Finned/Sashimi X-Wing (size=2) or Swordfish (size=3).
+
+    C++20 parity scope: covers single-fin-line Finned and Sashimi fish whose fins lie
+    in a single box (excluding rare multi-fin-line same-box fish). Both sizes emit
+    Tech.FINNED_X_WING (bit 20) and are distinguished in Step.detail.
+    """
+    if size == 2:
+        base_label = "X-Wing"
+    elif size == 3:
+        base_label = "Swordfish"
+    else:
+        raise ValueError(f"Unsupported finned fish size: {size}")
+
+    values = board.values
+    cands = board.cands
+
+    for d in range(1, 10):
+        bit = BIT[d]
+
+        # Row-based finned/sashimi fish (rows -> cols)
+        row_mask = [0] * 9
+        row_cnt = [0] * 9
+        active_rows: list[int] = []
+        for r in range(9):
+            cm = 0
+            base_cell = r * 9
+            for c in range(9):
+                cell = base_cell + c
+                if values[cell] == 0 and (cands[cell] & bit):
+                    cm |= 1 << c
+            cnt = POPCOUNT[cm]
+            row_mask[r] = cm
+            row_cnt[r] = cnt
+            if cnt >= 2:
+                active_rows.append(r)
+
+        if len(active_rows) >= size:
+            for rows in combinations(active_rows, size):
+                row_set = set(rows)
+                for r_fin in rows:
+                    clean_ok = True
+                    base_mask = 0
+                    for rc in rows:
+                        if rc == r_fin:
+                            continue
+                        if row_cnt[rc] > size:
+                            clean_ok = False
+                            break
+                        base_mask |= row_mask[rc]
+                    if not clean_ok or POPCOUNT[base_mask] != size:
+                        continue
+
+                    rf_mask = row_mask[r_fin]
+                    fin_mask = rf_mask & ~base_mask
+                    if fin_mask == 0:
+                        continue
+                    overlap = rf_mask & base_mask
+                    if overlap == 0:
+                        continue
+
+                    # Confirm all fins lie in a single stack s in (0, 1, 2)
+                    fin_stack = -1
+                    for s in range(3):
+                        if (fin_mask & _STACK_COL_MASKS[s]) == fin_mask:
+                            fin_stack = s
+                            break
+                    if fin_stack == -1:
+                        continue
+
+                    # Zero-side-effect fast filter: skip futile box scans if no cover col meets fin box
+                    cover_in_stack = base_mask & _STACK_COL_MASKS[fin_stack]
+                    if cover_in_stack == 0:
+                        continue
+
+                    fb = (r_fin // 3) * 3 + fin_stack
+                    elims: list[tuple[int, int]] = []
+                    for cell in BOXES[fb]:
+                        if (
+                            ROW[cell] not in row_set
+                            and ((cover_in_stack >> COL[cell]) & 1)
+                            and values[cell] == 0
+                            and (cands[cell] & bit)
+                        ):
+                            elims.append((cell, d))
+                    if elims:
+                        kind = (
+                            "Sashimi"
+                            if (overlap & _STACK_COL_MASKS[fin_stack]) != cover_in_stack
+                            else "Finned"
+                        )
+                        rs = ",".join(f"r{r + 1}" for r in rows)
+                        cs = ",".join(f"c{c + 1}" for c in range(9) if (base_mask >> c) & 1)
+                        fins = ",".join(
+                            cell_name(r_fin * 9 + c)
+                            for c in range(9)
+                            if (fin_mask >> c) & 1
+                        )
+                        return Step(
+                            tech=Tech.FINNED_X_WING,
+                            tier=3,
+                            eliminations=tuple(elims),
+                            detail=f"{kind} {base_label} d={d} [{rs}]->[{cs}] fin=[{fins}]",
+                        )
+
+        # Col-based finned/sashimi fish (cols -> rows)
+        col_mask = [0] * 9
+        col_cnt = [0] * 9
+        active_cols: list[int] = []
+        for c in range(9):
+            rm = 0
+            for r in range(9):
+                cell = r * 9 + c
+                if values[cell] == 0 and (cands[cell] & bit):
+                    rm |= 1 << r
+            cnt = POPCOUNT[rm]
+            col_mask[c] = rm
+            col_cnt[c] = cnt
+            if cnt >= 2:
+                active_cols.append(c)
+
+        if len(active_cols) >= size:
+            for cols in combinations(active_cols, size):
+                col_set = set(cols)
+                for c_fin in cols:
+                    clean_ok = True
+                    base_mask = 0
+                    for cc in cols:
+                        if cc == c_fin:
+                            continue
+                        if col_cnt[cc] > size:
+                            clean_ok = False
+                            break
+                        base_mask |= col_mask[cc]
+                    if not clean_ok or POPCOUNT[base_mask] != size:
+                        continue
+
+                    cf_mask = col_mask[c_fin]
+                    fin_mask = cf_mask & ~base_mask
+                    if fin_mask == 0:
+                        continue
+                    overlap = cf_mask & base_mask
+                    if overlap == 0:
+                        continue
+
+                    # Confirm all fins lie in a single band b in (0, 1, 2)
+                    fin_band = -1
+                    for b in range(3):
+                        if (fin_mask & _STACK_COL_MASKS[b]) == fin_mask:
+                            fin_band = b
+                            break
+                    if fin_band == -1:
+                        continue
+
+                    # Zero-side-effect fast filter: skip futile box scans if no cover row meets fin box
+                    cover_in_band = base_mask & _STACK_COL_MASKS[fin_band]
+                    if cover_in_band == 0:
+                        continue
+
+                    fb = fin_band * 3 + (c_fin // 3)
+                    elims = []
+                    for cell in BOXES[fb]:
+                        if (
+                            COL[cell] not in col_set
+                            and ((cover_in_band >> ROW[cell]) & 1)
+                            and values[cell] == 0
+                            and (cands[cell] & bit)
+                        ):
+                            elims.append((cell, d))
+                    if elims:
+                        kind = (
+                            "Sashimi"
+                            if (overlap & _STACK_COL_MASKS[fin_band]) != cover_in_band
+                            else "Finned"
+                        )
+                        cs = ",".join(f"c{c + 1}" for c in cols)
+                        rs = ",".join(f"r{r + 1}" for r in range(9) if (base_mask >> r) & 1)
+                        fins = ",".join(
+                            cell_name(r * 9 + c_fin)
+                            for r in range(9)
+                            if (fin_mask >> r) & 1
+                        )
+                        return Step(
+                            tech=Tech.FINNED_X_WING,
+                            tier=3,
+                            eliminations=tuple(elims),
+                            detail=f"{kind} {base_label} d={d} [{cs}]->[{rs}] fin=[{fins}]",
+                        )
+
+    return None
+
+
+def find_finned_x_wing(board: Board) -> Step | None:
+    """Detect Finned/Sashimi 2x2 X-Wing (emits Tech.FINNED_X_WING, bit 20)."""
+    return _finned_fish(board, size=2)
+
+
+def find_finned_swordfish(board: Board) -> Step | None:
+    """Detect Finned/Sashimi 3x3 Swordfish (emits Tech.FINNED_X_WING, bit 20)."""
+    return _finned_fish(board, size=3)
 
 
 # ---------------------------------------------------------------------------
@@ -534,8 +765,111 @@ def find_xyz_wing(board: Board) -> Step | None:
     return None
 
 
+def find_wxyz_wing(board: Board) -> Step | None:
+    """Pivot-based WXYZ-Wing (4 cells, 4 digits, exactly 1 non-restricted digit z; bit 19).
+
+    C++20 parity scope: covers all pivot-based WXYZ-Wings (Types 1-5 where pivot p
+    sees all 3 wings w1 < w2 < w3), excluding rare non-pivot 2+2 split bent quads.
+    Automatically excludes Naked Quads (0 non-restricted digits).
+    """
+    values = board.values
+    cands = board.cands
+
+    for pivot in range(N):
+        if values[pivot] != 0:
+            continue
+        mp = cands[pivot]
+        pc = POPCOUNT[mp]
+        if pc < 2 or pc > 4:
+            continue
+
+        # PEERS[pivot] is strictly ascending 0..80; lossless pair-union prune
+        wings = [
+            w
+            for w in PEERS[pivot]
+            if values[w] == 0
+            and 2 <= POPCOUNT[cands[w]] <= 4
+            and POPCOUNT[mp | cands[w]] <= 4
+        ]
+        nw = len(wings)
+        if nw < 3:
+            continue
+
+        p_bit = CELL_BIT[pivot]
+        for i in range(nw - 2):
+            w1 = wings[i]
+            m01 = mp | cands[w1]
+            b1 = CELL_BIT[w1]
+            for j in range(i + 1, nw - 1):
+                w2 = wings[j]
+                m012 = m01 | cands[w2]
+                if POPCOUNT[m012] > 4:
+                    continue
+                b2 = CELL_BIT[w2]
+                for k in range(j + 1, nw):
+                    w3 = wings[k]
+                    u_mask = m012 | cands[w3]
+                    if POPCOUNT[u_mask] != 4:
+                        continue
+
+                    quad = (pivot, w1, w2, w3)
+                    non_res_d = 0
+                    z_mask = 0
+                    for d in DIGITS_OF[u_mask]:
+                        d_bit = BIT[d]
+                        d_cells = 0
+                        for c in quad:
+                            if cands[c] & d_bit:
+                                d_cells |= CELL_BIT[c]
+                        # Branchless bitmask pairwise peerhood check
+                        is_non_res = False
+                        for c in quad:
+                            if (d_cells & CELL_BIT[c]) and (
+                                d_cells & ~PEER_MASK[c] & ~CELL_BIT[c]
+                            ) != 0:
+                                is_non_res = True
+                                break
+                        if is_non_res:
+                            if non_res_d != 0:
+                                non_res_d = -1
+                                break
+                            non_res_d = d
+                            z_mask = d_cells
+
+                    if non_res_d <= 0:
+                        continue
+
+                    z = non_res_d
+                    z_bit = BIT[z]
+                    target_mask = ALL_CELLS_MASK
+                    for c in quad:
+                        if z_mask & CELL_BIT[c]:
+                            target_mask &= PEER_MASK[c]
+                    target_mask &= ~(p_bit | b1 | b2 | CELL_BIT[w3])
+                    if not target_mask:
+                        continue
+
+                    elims = tuple(
+                        (t, z)
+                        for t in _iter_cells_in_mask(target_mask)
+                        if values[t] == 0 and (cands[t] & z_bit)
+                    )
+                    if elims:
+                        return Step(
+                            tech=Tech.XYZ_WING,
+                            tier=3,
+                            eliminations=elims,
+                            detail=(
+                                f"WXYZ-Wing z={z} pivot {cell_name(pivot)} "
+                                f"wings {cell_name(w1)},{cell_name(w2)},{cell_name(w3)}"
+                            ),
+                        )
+
+    return None
+
+
 # ---------------------------------------------------------------------------
-# Unique Rectangles (Types 1, 2, 4 — gated by config.allow_uniqueness)
+# Unique Rectangles (Types 1-6, Hidden UR) & 6-Cell Unique Loop (bit 9)
 # ---------------------------------------------------------------------------
 
 
@@ -606,6 +940,83 @@ def _find_ur_type2(board: Board) -> Step | None:
     return None
 
 
+def _find_ur_type3(board: Board) -> Step | None:
+    """UR Type 3 (Naked Pair/Triple/Quad roof subset) over shared units in canonical order (0..26)."""
+    values = board.values
+    cands = board.cands
+    for rect in UR_RECTS:
+        q0, q1, q2, q3 = rect
+        if values[q0] or values[q1] or values[q2] or values[q3]:
+            continue
+        common = cands[q0] & cands[q1] & cands[q2] & cands[q3]
+        if POPCOUNT[common] < 2:
+            continue
+        for a, b in combinations(DIGITS_OF[common], 2):
+            pair_mask = BIT[a] | BIT[b]
+            roof = [q for q in rect if cands[q] != pair_mask]
+            if len(roof) != 2:
+                continue
+            r_a, r_b = roof  # r_a < r_b (rect is strictly ascending)
+            if r_b not in PEER_SET[r_a]:
+                continue
+            union_extra = (cands[r_a] | cands[r_b]) & (ALL ^ pair_mask)
+            n_extra = POPCOUNT[union_extra]
+            if n_extra == 0 or n_extra > 4:
+                continue
+
+            shared_units = [u for u in CELL_UNITS[r_a] if u in CELL_UNITS[r_b]]
+            for u in shared_units:
+                unit = UNITS[u]
+                for m in (1, 2, 3):
+                    k = m + 1
+                    if n_extra > k:
+                        continue
+                    eligible = [
+                        p
+                        for p in unit
+                        if values[p] == 0
+                        and p != r_a
+                        and p != r_b
+                        and (cands[p] & pair_mask) == 0
+                        and POPCOUNT[union_extra | cands[p]] <= k
+                    ]
+                    if len(eligible) < m:
+                        continue
+                    for partners in combinations(eligible, m):
+                        subset_mask = union_extra
+                        for p in partners:
+                            subset_mask |= cands[p]
+                        if POPCOUNT[subset_mask] != k:
+                            continue
+                        partner_set = set(partners)
+                        elims: list[tuple[int, int]] = []
+                        for t in unit:
+                            if (
+                                values[t] == 0
+                                and t != r_a
+                                and t != r_b
+                                and t not in partner_set
+                            ):
+                                hit = cands[t] & subset_mask
+                                if hit:
+                                    for d in DIGITS_OF[hit]:
+                                        elims.append((t, d))
+                        if elims:
+                            p_str = ",".join(cell_name(p) for p in partners)
+                            d_str = ",".join(str(d) for d in DIGITS_OF[subset_mask])
+                            return Step(
+                                tech=Tech.UNIQUE_RECTANGLE,
+                                tier=3,
+                                eliminations=tuple(elims),
+                                detail=(
+                                    f"UR Type 3 {{{a},{b}}} subset={{{d_str}}} in {UNIT_NAMES[u]} "
+                                    f"({','.join(cell_name(q) for q in rect)}) "
+                                    f"roofs {cell_name(r_a)},{cell_name(r_b)} partners=[{p_str}]"
+                                ),
+                            )
+    return None
+
+
 def _find_ur_type4(board: Board) -> Step | None:
     """UR Type 4 scanning shared units of {rA, rB} in ascending canonical order (0..26)."""
     values = board.values
@@ -651,9 +1062,474 @@ def _find_ur_type4(board: Board) -> Step | None:
     return None
 
 
+def _find_ur_type5(board: Board) -> Step | None:
+    """UR Type 5 (diagonal 2-roof or 3-roof sharing a single extra digit x)."""
+    values = board.values
+    cands = board.cands
+    for rect in UR_RECTS:
+        q0, q1, q2, q3 = rect
+        if values[q0] or values[q1] or values[q2] or values[q3]:
+            continue
+        common = cands[q0] & cands[q1] & cands[q2] & cands[q3]
+        if POPCOUNT[common] < 2:
+            continue
+        rect_mask = CELL_BIT[q0] | CELL_BIT[q1] | CELL_BIT[q2] | CELL_BIT[q3]
+        for a, b in combinations(DIGITS_OF[common], 2):
+            pair_mask = BIT[a] | BIT[b]
+            roof = [q for q in rect if cands[q] != pair_mask]
+            n_roof = len(roof)
+            if n_roof not in (2, 3):
+                continue
+            # Adjacent 2-roof pairs are covered by Type 2
+            if n_roof == 2 and roof[1] in PEER_SET[roof[0]]:
+                continue
+            extra0 = cands[roof[0]] & (ALL ^ pair_mask)
+            if POPCOUNT[extra0] != 1:
+                continue
+            if any((cands[r] & (ALL ^ pair_mask)) != extra0 for r in roof[1:]):
+                continue
+
+            x = LSB_DIGIT[extra0]
+            target_mask = ALL_CELLS_MASK
+            for r in roof:
+                target_mask &= PEER_MASK[r]
+            target_mask &= ~rect_mask
+            if not target_mask:
+                continue
+
+            elims = tuple(
+                (t, x)
+                for t in _iter_cells_in_mask(target_mask)
+                if values[t] == 0 and (cands[t] & extra0)
+            )
+            if elims:
+                return Step(
+                    tech=Tech.UNIQUE_RECTANGLE,
+                    tier=3,
+                    eliminations=elims,
+                    detail=(
+                        f"UR Type 5 {{{a},{b}}}+{{{x}}} "
+                        f"({','.join(cell_name(q) for q in rect)}) "
+                        f"roofs {','.join(cell_name(r) for r in roof)}"
+                    ),
+                )
+    return None
+
+
+def _find_ur_type6(board: Board) -> Step | None:
+    """UR Type 6 (2 diagonal floors, 2 diagonal roofs; strong links on parallel rows then cols)."""
+    values = board.values
+    cands = board.cands
+    for rect in UR_RECTS:
+        q0, q1, q2, q3 = rect
+        if values[q0] or values[q1] or values[q2] or values[q3]:
+            continue
+        common = cands[q0] & cands[q1] & cands[q2] & cands[q3]
+        if POPCOUNT[common] < 2:
+            continue
+        r1, r2 = ROW[q0], ROW[q2]
+        c1, c2 = COL[q0], COL[q1]
+        for a, b in combinations(DIGITS_OF[common], 2):
+            pair_mask = BIT[a] | BIT[b]
+            f0 = cands[q0] == pair_mask
+            f1 = cands[q1] == pair_mask
+            f2 = cands[q2] == pair_mask
+            f3 = cands[q3] == pair_mask
+            if f0 and f3 and not f1 and not f2:
+                roofs = (q1, q2)
+            elif f1 and f2 and not f0 and not f3:
+                roofs = (q0, q3)
+            else:
+                continue
+
+            # Locked canonical inner order: d_strong in (a, b) -> parallel rows (r1, r2) -> parallel cols (c1, c2)
+            for d_strong in (a, b):
+                s_bit = BIT[d_strong]
+                if all(
+                    c == q0 or c == q1 or values[c] != 0 or (cands[c] & s_bit) == 0
+                    for c in ROWS[r1]
+                ) and all(
+                    c == q2 or c == q3 or values[c] != 0 or (cands[c] & s_bit) == 0
+                    for c in ROWS[r2]
+                ):
+                    return Step(
+                        tech=Tech.UNIQUE_RECTANGLE,
+                        tier=3,
+                        eliminations=((roofs[0], d_strong), (roofs[1], d_strong)),
+                        detail=(
+                            f"UR Type 6 {{{a},{b}}} strong {d_strong} in r{r1 + 1},r{r2 + 1} "
+                            f"({','.join(cell_name(q) for q in rect)}) "
+                            f"roofs {cell_name(roofs[0])},{cell_name(roofs[1])} -> elim {d_strong}"
+                        ),
+                    )
+                if all(
+                    c == q0 or c == q2 or values[c] != 0 or (cands[c] & s_bit) == 0
+                    for c in COLS[c1]
+                ) and all(
+                    c == q1 or c == q3 or values[c] != 0 or (cands[c] & s_bit) == 0
+                    for c in COLS[c2]
+                ):
+                    return Step(
+                        tech=Tech.UNIQUE_RECTANGLE,
+                        tier=3,
+                        eliminations=((roofs[0], d_strong), (roofs[1], d_strong)),
+                        detail=(
+                            f"UR Type 6 {{{a},{b}}} strong {d_strong} in c{c1 + 1},c{c2 + 1} "
+                            f"({','.join(cell_name(q) for q in rect)}) "
+                            f"roofs {cell_name(roofs[0])},{cell_name(roofs[1])} -> elim {d_strong}"
+                        ),
+                    )
+    return None
+
+
+def _find_hidden_ur(board: Board) -> Step | None:
+    """Hidden UR (1+ bivalue floor, orthogonal row+col strong links at diagonal opposite)."""
+    values = board.values
+    cands = board.cands
+    for rect in UR_RECTS:
+        q0, q1, q2, q3 = rect
+        if values[q0] or values[q1] or values[q2] or values[q3]:
+            continue
+        common = cands[q0] & cands[q1] & cands[q2] & cands[q3]
+        if POPCOUNT[common] < 2:
+            continue
+        for a, b in combinations(DIGITS_OF[common], 2):
+            pair_mask = BIT[a] | BIT[b]
+            for f_idx in range(4):
+                if cands[rect[f_idx]] != pair_mask:
+                    continue
+                opp_idx = 3 - f_idx
+                opp = rect[opp_idx]
+                adj_r = rect[opp_idx ^ 1]
+                adj_c = rect[opp_idx ^ 2]
+                row_u = ROWS[ROW[opp]]
+                col_u = COLS[COL[opp]]
+                for keep_d, elim_d in ((a, b), (b, a)):
+                    k_bit = BIT[keep_d]
+                    if all(
+                        c == opp or c == adj_r or values[c] != 0 or (cands[c] & k_bit) == 0
+                        for c in row_u
+                    ) and all(
+                        c == opp or c == adj_c or values[c] != 0 or (cands[c] & k_bit) == 0
+                        for c in col_u
+                    ):
+                        return Step(
+                            tech=Tech.UNIQUE_RECTANGLE,
+                            tier=3,
+                            eliminations=((opp, elim_d),),
+                            detail=(
+                                f"Hidden UR {{{a},{b}}} floor {cell_name(rect[f_idx])} "
+                                f"strong {keep_d} at {cell_name(opp)} "
+                                f"({','.join(cell_name(q) for q in rect)}) -> elim {elim_d}"
+                            ),
+                        )
+    return None
+
+
+def _find_unique_loop_6(board: Board) -> Step | None:
+    """6-cell Unique Loop (Types 1 -> 2 -> 3 -> 4) with strict <= 1 color per unit invariant."""
+    values = board.values
+    cands = board.cands
+
+    for a in range(1, 9):
+        bit_a = BIT[a]
+        for b in range(a + 1, 10):
+            pair_mask = bit_a | BIT[b]
+            pool = [
+                c
+                for c in range(N)
+                if values[c] == 0 and (cands[c] & pair_mask) == pair_mask
+            ]
+            if len(pool) < 6:
+                continue
+
+            is_roof = {c: (cands[c] != pair_mask) for c in pool}
+            n_floors = sum(1 for c in pool if not is_roof[c])
+            if n_floors < 4:
+                continue
+
+            # Strictly ascending adjacency lists for deterministic canonical 6-cycle DFS
+            adj = {c: [p for p in pool if p in PEER_SET[c]] for c in pool}
+            adj_set = {c: frozenset(nbrs) for c, nbrs in adj.items()}
+
+            count_even = [0] * 27
+            count_odd = [0] * 27
+
+            for v0 in pool:
+                r0 = 1 if is_roof[v0] else 0
+                u0_0, u0_1, u0_2 = CELL_UNITS[v0]
+                count_even[u0_0] = 1
+                count_even[u0_1] = 1
+                count_even[u0_2] = 1
+
+                for v1 in adj[v0]:
+                    if v1 <= v0:
+                        continue
+                    r1 = r0 + (1 if is_roof[v1] else 0)
+                    if r1 > 2:
+                        continue
+                    u1_0, u1_1, u1_2 = CELL_UNITS[v1]
+                    count_odd[u1_0] = 1
+                    count_odd[u1_1] = 1
+                    count_odd[u1_2] = 1
+
+                    for v2 in adj[v1]:
+                        if v2 <= v0 or v2 == v1:
+                            continue
+                        u2_0, u2_1, u2_2 = CELL_UNITS[v2]
+                        if count_even[u2_0] or count_even[u2_1] or count_even[u2_2]:
+                            continue
+                        r2 = r1 + (1 if is_roof[v2] else 0)
+                        if r2 > 2:
+                            continue
+                        count_even[u2_0] = 1
+                        count_even[u2_1] = 1
+                        count_even[u2_2] = 1
+
+                        for v3 in adj[v2]:
+                            if v3 <= v0 or v3 == v1 or v3 == v2:
+                                continue
+                            u3_0, u3_1, u3_2 = CELL_UNITS[v3]
+                            if count_odd[u3_0] or count_odd[u3_1] or count_odd[u3_2]:
+                                continue
+                            r3 = r2 + (1 if is_roof[v3] else 0)
+                            if r3 > 2:
+                                continue
+                            count_odd[u3_0] = 1
+                            count_odd[u3_1] = 1
+                            count_odd[u3_2] = 1
+
+                            for v4 in adj[v3]:
+                                if v4 <= v0 or v4 == v1 or v4 == v2 or v4 == v3:
+                                    continue
+                                u4_0, u4_1, u4_2 = CELL_UNITS[v4]
+                                if count_even[u4_0] or count_even[u4_1] or count_even[u4_2]:
+                                    continue
+                                r4 = r3 + (1 if is_roof[v4] else 0)
+                                if r4 > 2:
+                                    continue
+                                count_even[u4_0] = 1
+                                count_even[u4_1] = 1
+                                count_even[u4_2] = 1
+
+                                for v5 in adj[v4]:
+                                    if (
+                                        v5 <= v1
+                                        or v5 == v2
+                                        or v5 == v3
+                                        or v5 == v4
+                                        or v0 not in adj_set[v5]
+                                    ):
+                                        continue
+                                    u5_0, u5_1, u5_2 = CELL_UNITS[v5]
+                                    if count_odd[u5_0] or count_odd[u5_1] or count_odd[u5_2]:
+                                        continue
+                                    r5 = r4 + (1 if is_roof[v5] else 0)
+                                    if r5 == 0 or r5 > 2:
+                                        continue
+
+                                    count_odd[u5_0] = 1
+                                    count_odd[u5_1] = 1
+                                    count_odd[u5_2] = 1
+
+                                    # Exact deadly-pattern invariant: count_even[u] == count_odd[u] <= 1 for all u in 0..26
+                                    # (<= 1 is already maintained incrementally; verify exact equality on all touched units)
+                                    valid = (
+                                        count_even[u0_0] == count_odd[u0_0]
+                                        and count_even[u0_1] == count_odd[u0_1]
+                                        and count_even[u0_2] == count_odd[u0_2]
+                                        and count_even[u1_0] == count_odd[u1_0]
+                                        and count_even[u1_1] == count_odd[u1_1]
+                                        and count_even[u1_2] == count_odd[u1_2]
+                                        and count_even[u2_0] == count_odd[u2_0]
+                                        and count_even[u2_1] == count_odd[u2_1]
+                                        and count_even[u2_2] == count_odd[u2_2]
+                                        and count_even[u3_0] == count_odd[u3_0]
+                                        and count_even[u3_1] == count_odd[u3_1]
+                                        and count_even[u3_2] == count_odd[u3_2]
+                                        and count_even[u4_0] == count_odd[u4_0]
+                                        and count_even[u4_1] == count_odd[u4_1]
+                                        and count_even[u4_2] == count_odd[u4_2]
+                                        and count_even[u5_0] == count_odd[u5_0]
+                                        and count_even[u5_1] == count_odd[u5_1]
+                                        and count_even[u5_2] == count_odd[u5_2]
+                                    )
+
+                                    count_odd[u5_0] = 0
+                                    count_odd[u5_1] = 0
+                                    count_odd[u5_2] = 0
+
+                                    if not valid:
+                                        continue
+
+                                    path = (v0, v1, v2, v3, v4, v5)
+                                    roofs = sorted(c for c in path if is_roof[c])
+
+                                    # 1. UL-6 Type 1 (1 roof)
+                                    if len(roofs) == 1:
+                                        r = roofs[0]
+                                        return Step(
+                                            tech=Tech.UNIQUE_RECTANGLE,
+                                            tier=3,
+                                            eliminations=((r, a), (r, b)),
+                                            detail=(
+                                                f"Unique Loop (6) Type 1 {{{a},{b}}} "
+                                                f"({','.join(cell_name(c) for c in path)}) "
+                                                f"roof {cell_name(r)}"
+                                            ),
+                                        )
+
+                                    # len(roofs) == 2 (r_a < r_b)
+                                    r_a, r_b = roofs
+                                    extra_a = cands[r_a] & (ALL ^ pair_mask)
+                                    extra_b = cands[r_b] & (ALL ^ pair_mask)
+
+                                    # 2. UL-6 Type 2 (2 roofs, peering or non-peering, same single extra digit x)
+                                    if extra_a == extra_b and POPCOUNT[extra_a] == 1:
+                                        x = LSB_DIGIT[extra_a]
+                                        target_mask = PEER_MASK[r_a] & PEER_MASK[r_b]
+                                        if target_mask:
+                                            elims = tuple(
+                                                (t, x)
+                                                for t in _iter_cells_in_mask(target_mask)
+                                                if values[t] == 0 and (cands[t] & extra_a)
+                                            )
+                                            if elims:
+                                                return Step(
+                                                    tech=Tech.UNIQUE_RECTANGLE,
+                                                    tier=3,
+                                                    eliminations=elims,
+                                                    detail=(
+                                                        f"Unique Loop (6) Type 2 {{{a},{b}}}+{{{x}}} "
+                                                        f"({','.join(cell_name(c) for c in path)}) "
+                                                        f"roofs {cell_name(r_a)},{cell_name(r_b)}"
+                                                    ),
+                                                )
+
+                                    # Types 3 & 4 require peering roofs (opposite parity guaranteed by invariant)
+                                    if r_b not in PEER_SET[r_a]:
+                                        continue
+
+                                    shared_units = [
+                                        u for u in CELL_UNITS[r_a] if u in CELL_UNITS[r_b]
+                                    ]
+
+                                    # 3. UL-6 Type 3 (Naked Pair/Triple/Quad roof subset in shared units)
+                                    union_extra = extra_a | extra_b
+                                    n_extra = POPCOUNT[union_extra]
+                                    if 1 <= n_extra <= 4:
+                                        for u in shared_units:
+                                            unit = UNITS[u]
+                                            for m in (1, 2, 3):
+                                                k = m + 1
+                                                if n_extra > k:
+                                                    continue
+                                                eligible = [
+                                                    p
+                                                    for p in unit
+                                                    if values[p] == 0
+                                                    and p != r_a
+                                                    and p != r_b
+                                                    and (cands[p] & pair_mask) == 0
+                                                    and POPCOUNT[union_extra | cands[p]] <= k
+                                                ]
+                                                if len(eligible) < m:
+                                                    continue
+                                                for partners in combinations(eligible, m):
+                                                    subset_mask = union_extra
+                                                    for p in partners:
+                                                        subset_mask |= cands[p]
+                                                    if POPCOUNT[subset_mask] != k:
+                                                        continue
+                                                    partner_set = set(partners)
+                                                    elims_3: list[tuple[int, int]] = []
+                                                    for t in unit:
+                                                        if (
+                                                            values[t] == 0
+                                                            and t != r_a
+                                                            and t != r_b
+                                                            and t not in partner_set
+                                                        ):
+                                                            hit = cands[t] & subset_mask
+                                                            if hit:
+                                                                for d in DIGITS_OF[hit]:
+                                                                    elims_3.append((t, d))
+                                                    if elims_3:
+                                                        p_str = ",".join(
+                                                            cell_name(p) for p in partners
+                                                        )
+                                                        d_str = ",".join(
+                                                            str(d) for d in DIGITS_OF[subset_mask]
+                                                        )
+                                                        return Step(
+                                                            tech=Tech.UNIQUE_RECTANGLE,
+                                                            tier=3,
+                                                            eliminations=tuple(elims_3),
+                                                            detail=(
+                                                                f"Unique Loop (6) Type 3 {{{a},{b}}} "
+                                                                f"subset={{{d_str}}} in {UNIT_NAMES[u]} "
+                                                                f"({','.join(cell_name(c) for c in path)}) "
+                                                                f"roofs {cell_name(r_a)},{cell_name(r_b)} "
+                                                                f"partners=[{p_str}]"
+                                                            ),
+                                                        )
+
+                                    # 4. UL-6 Type 4 (strong link on a or b in shared units)
+                                    for u in shared_units:
+                                        unit = UNITS[u]
+                                        for strong_d, elim_d in ((a, b), (b, a)):
+                                            s_bit = BIT[strong_d]
+                                            if all(
+                                                c == r_a
+                                                or c == r_b
+                                                or values[c] != 0
+                                                or (cands[c] & s_bit) == 0
+                                                for c in unit
+                                            ):
+                                                return Step(
+                                                    tech=Tech.UNIQUE_RECTANGLE,
+                                                    tier=3,
+                                                    eliminations=((r_a, elim_d), (r_b, elim_d)),
+                                                    detail=(
+                                                        f"Unique Loop (6) Type 4 {{{a},{b}}} "
+                                                        f"strong {strong_d} in {UNIT_NAMES[u]} "
+                                                        f"({','.join(cell_name(c) for c in path)}) "
+                                                        f"roofs {cell_name(r_a)},{cell_name(r_b)} "
+                                                        f"-> elim {elim_d}"
+                                                    ),
+                                                )
+
+                                count_even[u4_0] = 0
+                                count_even[u4_1] = 0
+                                count_even[u4_2] = 0
+                            count_odd[u3_0] = 0
+                            count_odd[u3_1] = 0
+                            count_odd[u3_2] = 0
+                        count_even[u2_0] = 0
+                        count_even[u2_1] = 0
+                        count_even[u2_2] = 0
+                    count_odd[u1_0] = 0
+                    count_odd[u1_1] = 0
+                    count_odd[u1_2] = 0
+                count_even[u0_0] = 0
+                count_even[u0_1] = 0
+                count_even[u0_2] = 0
+
+    return None
+
+
 def find_unique_rectangle(board: Board) -> Step | None:
-    """Detect Unique Rectangle Types 1 -> 2 -> 4."""
-    return _find_ur_type1(board) or _find_ur_type2(board) or _find_ur_type4(board)
+    """Detect UR Types 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> Hidden UR -> 6-Cell Unique Loop."""
+    return (
+        _find_ur_type1(board)
+        or _find_ur_type2(board)
+        or _find_ur_type3(board)
+        or _find_ur_type4(board)
+        or _find_ur_type5(board)
+        or _find_ur_type6(board)
+        or _find_hidden_ur(board)
+        or _find_unique_loop_6(board)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -677,7 +1553,11 @@ TIER3_DETECTORS: tuple[Detector, ...] = (
     find_w_wing,
     find_xyz_wing,
     find_swordfish,
+    find_finned_x_wing,
+    find_finned_swordfish,
+    find_jellyfish,
     find_unique_rectangle,
+    find_wxyz_wing,
     find_naked_quad,
     find_hidden_quad,
 )

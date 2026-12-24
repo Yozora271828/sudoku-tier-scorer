@@ -36,8 +36,9 @@ BANK_105K_COUNTS: dict[str, int] = {
 }
 
 REACHABLE_MVP_BITS: tuple[int, ...] = tuple(
-    list(range(0, 11)) + list(range(12, 20)) + list(range(22, 26)) + [31]
+    list(range(0, 11)) + list(range(12, 21)) + list(range(22, 27)) + [31]
 )
+OPTIONAL_RARE_PIN_BITS: tuple[int, ...] = (11, 21, 27)
 
 CALIBRATION_CSV_COLUMNS: list[str] = [*CSV_COLUMNS, "source_shard", "source_mode"]
 GOLDEN_CSV_COLUMNS: list[str] = [c for c in CSV_COLUMNS if c != "elapsed_us"]
@@ -324,14 +325,14 @@ def cmd_analyze(args: argparse.Namespace) -> int:
             _print_stall_histogram(f"base_tier={bt} {col}", vals)
         print()
 
-    print("--- Technique Bit Coverage (MVP Bits) ---")
+    print("--- Technique Bit Coverage (Active Bits) ---")
     for t in sorted(Tech, key=int):
         bit = int(t)
-        if bit in REACHABLE_MVP_BITS or bit == 11 or tech_hits[bit] > 0:
+        if bit in REACHABLE_MVP_BITS or bit in OPTIONAL_RARE_PIN_BITS or tech_hits[bit] > 0:
             c = tech_hits[bit]
             print(f"  bit {bit:2d} {t.name:<22}: {c:4d} ({100.0 * c / n_total:5.2f}%)")
     missing = [b for b in REACHABLE_MVP_BITS if tech_hits[b] == 0]
-    print(f"Missing reachable MVP bits: {missing}")
+    print(f"Missing reachable required bits: {missing}")
     print()
 
     if args.candidates:
@@ -512,7 +513,7 @@ def cmd_freeze_golden(args: argparse.Namespace) -> int:
         selected_keys.append(key)
         return True
 
-    # 1a. Pin at least one exemplar per reachable MVP bit (rare bits first)
+    # 1a. Pin at least one exemplar per reachable required bit (rare bits first)
     all_keys = sorted(meta_by_key.keys())
     rare_first = sorted(
         REACHABLE_MVP_BITS,
@@ -523,8 +524,16 @@ def cmd_freeze_golden(args: argparse.Namespace) -> int:
             continue
         candidates = [k for k in all_keys if int(meta_by_key[k]["mask"]) & (1 << bit)]
         if not candidates:
-            raise RuntimeError(f"Cannot cover reachable MVP bit {bit} in calibration pool")
+            raise RuntimeError(f"Cannot cover reachable required bit {bit} in calibration pool")
         _try_add(candidates[0])
+
+    # 1a-opt. Opportunistically pin rare bits (HIDDEN_QUAD, JELLYFISH, SUE_DE_COQ) if present
+    for bit in OPTIONAL_RARE_PIN_BITS:
+        if any(int(meta_by_key[k]["mask"]) & (1 << bit) for k in selected_keys):
+            continue
+        candidates = [k for k in all_keys if int(meta_by_key[k]["mask"]) & (1 << bit)]
+        if candidates:
+            _try_add(candidates[0])
 
     # 1b. Pin upgrade-boundary puzzles (stalls[bt] == thresh[bt]-1 and == thresh[bt])
     for bt in (2, 3, 4):
