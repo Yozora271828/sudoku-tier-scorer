@@ -17,15 +17,44 @@ An offline human-logic Sudoku difficulty scorer built for the frozen [`.sdkb` v1
 - [docs/SDKB_FORMAT.md](docs/SDKB_FORMAT.md) — Frozen `.sdkb` v1 binary protocol specification and test vectors.
 - [golden/](golden/) — Frozen 2,000-puzzle `dedup_mode = 0` C++20 parity contract (`golden_2000.sdkb`, `golden_2000_expected.csv`, `golden_2000.meta.json`), regenerated with exemplars covering bits `0..10`, `12..27`, and `31`.
 
-## Implemented Techniques (Full Tier 1–4 Catalogue + Tier 5 Cutoff)
+## Canonical Technique Scan Order (`SCAN_ORDER`)
 
-| Tier | Status | Canonical Scan Order |
-| :---: | :---: | :--- |
-| **Tier 1** | Done | `FULL_HOUSE` (0) → `NAKED_SINGLE` (1) → `HIDDEN_SINGLE` (2) *(configurable via `--hidden-single-first`)* |
-| **Tier 2** | Done | `POINTING_PAIR_TRIPLE` (3) → `BOX_LINE_REDUCTION` (4) → `NAKED_PAIR` (5) → `HIDDEN_PAIR` (6) → `NAKED_TRIPLE` (7) → `HIDDEN_TRIPLE` (8) |
-| **Tier 3** | Done | `X_WING` (13) → `SKYSCRAPER` (12) → `TWO_STRING_KITE` (14) → `EMPTY_RECTANGLE` (15) → `XY_WING` (17) → `W_WING` (16) → `XYZ_WING` (19) → `SWORDFISH` (18) → `FINNED_X_WING` (20: Finned/Sashimi X-Wing) → `FINNED_SWORDFISH` (20: Finned/Sashimi Swordfish) → `JELLYFISH` (21) → `UNIQUE_RECTANGLE` (9: UR Types 1–6, Hidden UR, 6-Cell Unique Loop; `--no-uniqueness` toggle) → `WXYZ_WING` (19) → `NAKED_QUAD` (10) → `HIDDEN_QUAD` (11) |
-| **Tier 4** | Done | `X_CHAIN` (22: Simple + CNL) → `GROUPED_X_CHAIN` (22: Box-Line Groups + CNL) → `XY_CHAIN` (23 + CNL) → `AIC` (24 + CNL) → `ALS_XZ` (25) → `SUE_DE_COQ` (27) → `ALS_XY_WING` (26) *(shortest-chain-first BFS with ring-aware Continuous Nice Loop upgrades, `--max-aic-depth`, classic/extended SDC, full size `1..4` ALS)* |
-| **Tier 5** | Done | `TIER5_CUTOFF` (31) when all Tiers 1–4 stall *(bits `28..30` reserved for future Forcing Chains)* |
+The engine uses a **Greedy Reset Loop**: it exhausts all **Tier 1** placements first, then escalates strictly through **Tier 2 → Tier 3 → Tier 4** in the exact order below. Whenever any Tier 2–4 step eliminates a candidate or places a digit, the engine increments `stalls[tier]`, sets the corresponding `technique_mask` bit, and immediately resets back to **Step 1 (Tier 1)**. If Tiers 1–4 all stall with empty cells remaining, the puzzle terminates at **Tier 5 (`TIER5_CUTOFF`)**.
+
+| Order | Tier | Bit | Technique | Sub-Detectors / Internal Scan Order & Notes |
+| :---: | :---: | :---: | :--- | :--- |
+| `1` | **T1** | `0` | `FULL_HOUSE` | Units `r1..r9 → c1..c9 → b1..b9` |
+| `2` | **T1** | `1` | `NAKED_SINGLE` | Cells `0..80` *(swaps with `HIDDEN_SINGLE` when `--hidden-single-first` is set)* |
+| `3` | **T1** | `2` | `HIDDEN_SINGLE` | Units `r1..r9 → c1..c9 → b1..b9`, digits `1..9` |
+| `4` | **T2** | `3` | `POINTING_PAIR_TRIPLE` | Boxes `b1..b9`, digits `1..9`, row-confined then col-confined (`Pointing Pair` / `Pointing Triple`) |
+| `5` | **T2** | `4` | `BOX_LINE_REDUCTION` | Rows `r1..r9` then cols `c1..c9`, digits `1..9` |
+| `6` | **T2** | `5` | `NAKED_PAIR` | Units `r1..r9 → c1..c9 → b1..b9` |
+| `7` | **T2** | `6` | `HIDDEN_PAIR` | Units `r1..r9 → c1..c9 → b1..b9` |
+| `8` | **T2** | `7` | `NAKED_TRIPLE` | Units `r1..r9 → c1..c9 → b1..b9` |
+| `9` | **T2** | `8` | `HIDDEN_TRIPLE` | Units `r1..r9 → c1..c9 → b1..b9` |
+| `10` | **T3** | `13` | `X_WING` | 2-Fish (row-based then col-based) |
+| `11` | **T3** | `12` | `SKYSCRAPER` | Row-based then col-based |
+| `12` | **T3** | `14` | `TWO_STRING_KITE` | Digit-major box-intersection strong links |
+| `13` | **T3** | `15` | `EMPTY_RECTANGLE` | Boxes `b1..b9`, row/col conjugate pairs |
+| `14` | **T3** | `17` | `XY_WING` | Pivot + two bivalue pincers |
+| `15` | **T3** | `16` | `W_WING` | Identical bivalue pair connected by a strong link |
+| `16` | **T3** | `19` | `XYZ_WING` | 3-cell XYZ-Wing *(shares bit `19` with `WXYZ_WING`)* |
+| `17` | **T3** | `18` | `SWORDFISH` | 3-Fish (row-based then col-based) |
+| `18` | **T3** | `20` | `FINNED_X_WING` | Finned / Sashimi X-Wing (row-based then col-based; shares bit `20` with `FINNED_SWORDFISH`) |
+| `19` | **T3** | `20` | `FINNED_SWORDFISH` | Finned / Sashimi Swordfish (row-based then col-based; shares bit `20` with `FINNED_X_WING`) |
+| `20` | **T3** | `21` | `JELLYFISH` | 4-Fish (row-based then col-based) |
+| `21` | **T3** | `9` | `UNIQUE_RECTANGLE` | `UR Type 1 → Type 2 → Type 3 → Type 4 → Type 5 → Type 6 → Hidden UR → 6-Cell Unique Loop (Types 1–4)` *(disabled by `--no-uniqueness`)* |
+| `22` | **T3** | `19` | `WXYZ_WING` | 4-cell WXYZ-Wing *(scanned after `UNIQUE_RECTANGLE` and before `NAKED_QUAD`; shares bit `19` with `XYZ_WING`)* |
+| `23` | **T3** | `10` | `NAKED_QUAD` | Units `r1..r9 → c1..c9 → b1..b9` |
+| `24` | **T3** | `11` | `HIDDEN_QUAD` | Units `r1..r9 → c1..c9 → b1..b9` |
+| `25` | **T4** | `22` | `X_CHAIN` | Single-digit strong/weak BFS (shortest first, `--max-aic-depth`, open / CNL ring / self-confirm; shares bit `22` with `GROUPED_X_CHAIN`) |
+| `26` | **T4** | `22` | `GROUPED_X_CHAIN` | Single-digit + box-line group nodes BFS (shortest first, open / CNL ring / self-confirm; shares bit `22` with `X_CHAIN`) |
+| `27` | **T4** | `23` | `XY_CHAIN` | Bivalue-cell chain BFS (shortest first, open / CNL ring / self-confirm) |
+| `28` | **T4** | `24` | `AIC` | General Alternating Inference Chain BFS (shortest first, open / CNL ring / self-confirm) |
+| `29` | **T4** | `25` | `ALS_XZ` | Size `1..4` ALS pairs (`Singly-linked` & `Doubly-linked`) |
+| `30` | **T4** | `27` | `SUE_DE_COQ` | Classic & Extended Sue de Coq (`\|I\| ∈ {2, 3}`) |
+| `31` | **T4** | `26` | `ALS_XY_WING` | Size `1..4` ALS triples `(C, A, B)` *(scanned after `SUE_DE_COQ`)* |
+| `32` | **T5** | `31` | `TIER5_CUTOFF` | Triggered when all Tiers 1–4 stall *(bits `28..30` reserved for future Forcing Chains)* |
 
 ## `.sdkb` Scorer Payload (Bytes `51..59`)
 
