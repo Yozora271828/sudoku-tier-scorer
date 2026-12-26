@@ -458,35 +458,99 @@ bool find_finned_fish_impl(
 // Unique Rectangles (Types 1-6, Hidden UR) & 6-Cell Unique Loop (bit 9)
 // ---------------------------------------------------------------------------
 
-bool find_ur_type1(const Board& board, Step& out, std::string* detail) {
+struct UrPairCand {
+    uint8_t a = 0;
+    uint8_t b = 0;
+    uint16_t mask = 0;
+};
+
+std::array<uint16_t, kUnits> compute_unit_placed_masks(const Board& board) noexcept {
+    std::array<uint16_t, kUnits> placed{};
+    for (int u = 0; u < kUnits; ++u) {
+        uint16_t m = 0;
+        for (uint8_t c : UNITS[u]) {
+            const uint8_t v = board.values[c];
+            if (v != 0) m |= BIT[v];
+        }
+        placed[u] = m;
+    }
+    return placed;
+}
+
+int rect_pair_candidates(
+    const std::array<uint8_t, 4>& rect,
+    const Board& board,
+    const std::array<uint16_t, kUnits>& placed,
+    std::array<UrPairCand, 4>& out) noexcept {
+    std::array<uint16_t, 4> seen_masks{};
+    int n_seen = 0;
+    for (uint8_t q : rect) {
+        const uint16_t m = board.cands[q];
+        if (popcount9(m) == 2) {
+            bool dup = false;
+            for (int i = 0; i < n_seen; ++i) {
+                if (seen_masks[i] == m) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) seen_masks[n_seen++] = m;
+        }
+    }
+    if (n_seen == 0) return 0;
+
+    const uint8_t q0 = rect[0], q1 = rect[1], q2 = rect[2], q3 = rect[3];
+    const uint16_t rect_placed = static_cast<uint16_t>(
+        placed[ROW[q0]] | placed[ROW[q2]] |
+        placed[9 + COL[q0]] | placed[9 + COL[q1]] |
+        placed[18 + BOX[q0]] | placed[18 + BOX[q3]]);
+
+    int n_out = 0;
+    for (int i = 0; i < n_seen; ++i) {
+        const uint16_t pm = seen_masks[i];
+        if ((rect_placed & pm) != 0) continue;
+        const uint8_t a = lsb_digit(pm);
+        const uint8_t b = lsb_digit(static_cast<uint16_t>(pm ^ BIT[a]));
+        out[n_out++] = UrPairCand{a, b, pm};
+    }
+    if (n_out > 1) {
+        std::sort(out.begin(), out.begin() + n_out, [](const UrPairCand& x, const UrPairCand& y) {
+            return x.a != y.a ? x.a < y.a : x.b < y.b;
+        });
+    }
+    return n_out;
+}
+
+bool find_ur_type1(
+    const Board& board,
+    const std::array<uint16_t, kUnits>& placed,
+    Step& out,
+    std::string* detail) {
     for (const auto& rect : UR_RECTS) {
         const uint8_t q0 = rect[0], q1 = rect[1], q2 = rect[2], q3 = rect[3];
         if (board.values[q0] || board.values[q1] || board.values[q2] || board.values[q3]) continue;
-        const uint16_t common = static_cast<uint16_t>(
-            board.cands[q0] & board.cands[q1] & board.cands[q2] & board.cands[q3]);
-        if (popcount9(common) < 2) continue;
 
-        std::array<uint8_t, 9> digits{};
-        int nd = 0;
-        for_each_digit(common, [&](uint8_t d) { digits[nd++] = d; });
-
-        for (int ia = 0; ia < nd; ++ia) {
-            for (int ib = ia + 1; ib < nd; ++ib) {
-                const uint8_t a = digits[ia];
-                const uint8_t b = digits[ib];
-                const uint16_t pair_mask = static_cast<uint16_t>(BIT[a] | BIT[b]);
-                uint8_t roof = 0;
-                int n_roof = 0;
-                for (uint8_t q : rect) {
-                    if (board.cands[q] != pair_mask) {
-                        roof = q;
-                        ++n_roof;
-                    }
+        std::array<UrPairCand, 4> pairs{};
+        const int np = rect_pair_candidates(rect, board, placed, pairs);
+        for (int pi = 0; pi < np; ++pi) {
+            const uint8_t a = pairs[pi].a;
+            const uint8_t b = pairs[pi].b;
+            const uint16_t pair_mask = pairs[pi].mask;
+            uint8_t roof = 0;
+            int n_roof = 0;
+            for (uint8_t q : rect) {
+                if (board.cands[q] != pair_mask) {
+                    roof = q;
+                    ++n_roof;
                 }
-                if (n_roof == 1) {
+            }
+            if (n_roof == 1) {
+                const uint16_t hit = static_cast<uint16_t>(board.cands[roof] & pair_mask);
+                if (hit != 0) {
                     out.reset(Tech::UNIQUE_RECTANGLE, 3);
-                    out.eliminations.push_back({roof, a});
-                    out.eliminations.push_back({roof, b});
+                    for_each_digit(hit, [&](uint8_t d) {
+                        out.eliminations.push_back({roof, d});
+                    });
                     if (detail != nullptr) {
                         *detail = "UR Type 1 {" + std::to_string(a) + "," + std::to_string(b) +
                                   "} (" + join_cells(rect.data(), 4) + ") roof " + cell_name(roof);
@@ -499,52 +563,50 @@ bool find_ur_type1(const Board& board, Step& out, std::string* detail) {
     return false;
 }
 
-bool find_ur_type2(const Board& board, Step& out, std::string* detail) {
+bool find_ur_type2(
+    const Board& board,
+    const std::array<uint16_t, kUnits>& placed,
+    Step& out,
+    std::string* detail) {
     for (const auto& rect : UR_RECTS) {
         const uint8_t q0 = rect[0], q1 = rect[1], q2 = rect[2], q3 = rect[3];
         if (board.values[q0] || board.values[q1] || board.values[q2] || board.values[q3]) continue;
-        const uint16_t common = static_cast<uint16_t>(
-            board.cands[q0] & board.cands[q1] & board.cands[q2] & board.cands[q3]);
-        if (popcount9(common) < 2) continue;
 
-        std::array<uint8_t, 9> digits{};
-        int nd = 0;
-        for_each_digit(common, [&](uint8_t d) { digits[nd++] = d; });
+        std::array<UrPairCand, 4> pairs{};
+        const int np = rect_pair_candidates(rect, board, placed, pairs);
+        for (int pi = 0; pi < np; ++pi) {
+            const uint8_t a = pairs[pi].a;
+            const uint8_t b = pairs[pi].b;
+            const uint16_t pair_mask = pairs[pi].mask;
+            std::array<uint8_t, 4> roofs{};
+            int n_roof = 0;
+            for (uint8_t q : rect) {
+                if (board.cands[q] != pair_mask) roofs[n_roof++] = q;
+            }
+            if (n_roof != 2) continue;
+            const uint8_t r_a = roofs[0];
+            const uint8_t r_b = roofs[1];
+            if (!PEER_MASK[r_a].test(r_b)) continue;
+            if ((board.cands[r_a] & pair_mask) == 0 || (board.cands[r_b] & pair_mask) == 0) continue;
 
-        for (int ia = 0; ia < nd; ++ia) {
-            for (int ib = ia + 1; ib < nd; ++ib) {
-                const uint8_t a = digits[ia];
-                const uint8_t b = digits[ib];
-                const uint16_t pair_mask = static_cast<uint16_t>(BIT[a] | BIT[b]);
-                std::array<uint8_t, 4> roofs{};
-                int n_roof = 0;
-                for (uint8_t q : rect) {
-                    if (board.cands[q] != pair_mask) roofs[n_roof++] = q;
-                }
-                if (n_roof != 2) continue;
-                const uint8_t r_a = roofs[0];
-                const uint8_t r_b = roofs[1];
-                if (!PEER_MASK[r_a].test(r_b)) continue;
-
-                const uint16_t extra_a = static_cast<uint16_t>(board.cands[r_a] & (kAllCands ^ pair_mask));
-                const uint16_t extra_b = static_cast<uint16_t>(board.cands[r_b] & (kAllCands ^ pair_mask));
-                if (extra_a == extra_b && popcount9(extra_a) == 1) {
-                    const uint8_t x = lsb_digit(extra_a);
-                    const CellMask targets = PEER_MASK[r_a] & PEER_MASK[r_b];
-                    out.reset(Tech::UNIQUE_RECTANGLE, 3);
-                    targets.for_each([&](uint8_t t) {
-                        if (board.values[t] == 0 && (board.cands[t] & extra_a)) {
-                            out.eliminations.push_back({t, x});
-                        }
-                    });
-                    if (!out.eliminations.empty()) {
-                        if (detail != nullptr) {
-                            *detail = "UR Type 2 {" + std::to_string(a) + "," + std::to_string(b) +
-                                      "}+{" + std::to_string(x) + "} (" + join_cells(rect.data(), 4) +
-                                      ") roofs " + cell_name(r_a) + "," + cell_name(r_b);
-                        }
-                        return true;
+            const uint16_t extra_a = static_cast<uint16_t>(board.cands[r_a] & (kAllCands ^ pair_mask));
+            const uint16_t extra_b = static_cast<uint16_t>(board.cands[r_b] & (kAllCands ^ pair_mask));
+            if (extra_a == extra_b && popcount9(extra_a) == 1) {
+                const uint8_t x = lsb_digit(extra_a);
+                const CellMask targets = PEER_MASK[r_a] & PEER_MASK[r_b];
+                out.reset(Tech::UNIQUE_RECTANGLE, 3);
+                targets.for_each([&](uint8_t t) {
+                    if (board.values[t] == 0 && (board.cands[t] & extra_a)) {
+                        out.eliminations.push_back({t, x});
                     }
+                });
+                if (!out.eliminations.empty()) {
+                    if (detail != nullptr) {
+                        *detail = "UR Type 2 {" + std::to_string(a) + "," + std::to_string(b) +
+                                  "}+{" + std::to_string(x) + "} (" + join_cells(rect.data(), 4) +
+                                  ") roofs " + cell_name(r_a) + "," + cell_name(r_b);
+                    }
+                    return true;
                 }
             }
         }
@@ -636,181 +698,53 @@ bool try_ur_type3_in_unit(
     return false;
 }
 
-bool find_ur_type3(const Board& board, Step& out, std::string* detail) {
+bool find_ur_type3(
+    const Board& board,
+    const std::array<uint16_t, kUnits>& placed,
+    Step& out,
+    std::string* detail) {
     for (const auto& rect : UR_RECTS) {
         const uint8_t q0 = rect[0], q1 = rect[1], q2 = rect[2], q3 = rect[3];
         if (board.values[q0] || board.values[q1] || board.values[q2] || board.values[q3]) continue;
-        const uint16_t common = static_cast<uint16_t>(
-            board.cands[q0] & board.cands[q1] & board.cands[q2] & board.cands[q3]);
-        if (popcount9(common) < 2) continue;
 
-        std::array<uint8_t, 9> digits{};
-        int nd = 0;
-        for_each_digit(common, [&](uint8_t d) { digits[nd++] = d; });
-
-        for (int ia = 0; ia < nd; ++ia) {
-            for (int ib = ia + 1; ib < nd; ++ib) {
-                const uint8_t a = digits[ia];
-                const uint8_t b = digits[ib];
-                const uint16_t pair_mask = static_cast<uint16_t>(BIT[a] | BIT[b]);
-                std::array<uint8_t, 4> roofs{};
-                int n_roof = 0;
-                for (uint8_t q : rect) {
-                    if (board.cands[q] != pair_mask) roofs[n_roof++] = q;
-                }
-                if (n_roof != 2) continue;
-                const uint8_t r_a = roofs[0];
-                const uint8_t r_b = roofs[1];
-                if (!PEER_MASK[r_a].test(r_b)) continue;
-
-                const uint16_t union_extra = static_cast<uint16_t>(
-                    (board.cands[r_a] | board.cands[r_b]) & (kAllCands ^ pair_mask));
-                const int n_extra = popcount9(union_extra);
-                if (n_extra == 0 || n_extra > 4) continue;
-
-                for (uint8_t u : CELL_UNITS[r_a]) {
-                    if (u != CELL_UNITS[r_b][0] && u != CELL_UNITS[r_b][1] && u != CELL_UNITS[r_b][2]) {
-                        continue;
-                    }
-                    std::array<uint8_t, 3> partners{};
-                    int pm = 0;
-                    uint16_t subset_mask = 0;
-                    if (try_ur_type3_in_unit(
-                            board, u, r_a, r_b, pair_mask, union_extra, n_extra,
-                            out, partners, pm, subset_mask)) {
-                        if (detail != nullptr) {
-                            *detail = "UR Type 3 {" + std::to_string(a) + "," + std::to_string(b) +
-                                      "} subset={" + join_digits_mask(subset_mask) + "} in " +
-                                      unit_name(u) + " (" + join_cells(rect.data(), 4) + ") roofs " +
-                                      cell_name(r_a) + "," + cell_name(r_b) + " partners=[" +
-                                      join_cells(partners.data(), pm) + "]";
-                        }
-                        return true;
-                    }
-                }
+        std::array<UrPairCand, 4> pairs{};
+        const int np = rect_pair_candidates(rect, board, placed, pairs);
+        for (int pi = 0; pi < np; ++pi) {
+            const uint8_t a = pairs[pi].a;
+            const uint8_t b = pairs[pi].b;
+            const uint16_t pair_mask = pairs[pi].mask;
+            std::array<uint8_t, 4> roofs{};
+            int n_roof = 0;
+            for (uint8_t q : rect) {
+                if (board.cands[q] != pair_mask) roofs[n_roof++] = q;
             }
-        }
-    }
-    return false;
-}
+            if (n_roof != 2) continue;
+            const uint8_t r_a = roofs[0];
+            const uint8_t r_b = roofs[1];
+            if (!PEER_MASK[r_a].test(r_b)) continue;
+            if ((board.cands[r_a] & pair_mask) == 0 || (board.cands[r_b] & pair_mask) == 0) continue;
 
-bool find_ur_type4(const Board& board, Step& out, std::string* detail) {
-    for (const auto& rect : UR_RECTS) {
-        const uint8_t q0 = rect[0], q1 = rect[1], q2 = rect[2], q3 = rect[3];
-        if (board.values[q0] || board.values[q1] || board.values[q2] || board.values[q3]) continue;
-        const uint16_t common = static_cast<uint16_t>(
-            board.cands[q0] & board.cands[q1] & board.cands[q2] & board.cands[q3]);
-        if (popcount9(common) < 2) continue;
+            const uint16_t union_extra = static_cast<uint16_t>(
+                (board.cands[r_a] | board.cands[r_b]) & (kAllCands ^ pair_mask));
+            const int n_extra = popcount9(union_extra);
+            if (n_extra == 0 || n_extra > 4) continue;
 
-        std::array<uint8_t, 9> digits{};
-        int nd = 0;
-        for_each_digit(common, [&](uint8_t d) { digits[nd++] = d; });
-
-        for (int ia = 0; ia < nd; ++ia) {
-            for (int ib = ia + 1; ib < nd; ++ib) {
-                const uint8_t a = digits[ia];
-                const uint8_t b = digits[ib];
-                const uint16_t pair_mask = static_cast<uint16_t>(BIT[a] | BIT[b]);
-                std::array<uint8_t, 4> roofs{};
-                int n_roof = 0;
-                for (uint8_t q : rect) {
-                    if (board.cands[q] != pair_mask) roofs[n_roof++] = q;
+            for (uint8_t u : CELL_UNITS[r_a]) {
+                if (u != CELL_UNITS[r_b][0] && u != CELL_UNITS[r_b][1] && u != CELL_UNITS[r_b][2]) {
+                    continue;
                 }
-                if (n_roof != 2) continue;
-                const uint8_t r_a = roofs[0];
-                const uint8_t r_b = roofs[1];
-                if (!PEER_MASK[r_a].test(r_b)) continue;
-
-                for (uint8_t u : CELL_UNITS[r_a]) {
-                    if (u != CELL_UNITS[r_b][0] && u != CELL_UNITS[r_b][1] && u != CELL_UNITS[r_b][2]) {
-                        continue;
-                    }
-                    const auto& unit = UNITS[u];
-                    const std::array<std::pair<uint8_t, uint8_t>, 2> order = {{{a, b}, {b, a}}};
-                    for (const auto [strong_d, elim_d] : order) {
-                        const uint16_t s_bit = BIT[strong_d];
-                        bool confined = true;
-                        for (uint8_t c : unit) {
-                            if (c != r_a && c != r_b && board.values[c] == 0 && (board.cands[c] & s_bit)) {
-                                confined = false;
-                                break;
-                            }
-                        }
-                        if (confined) {
-                            out.reset(Tech::UNIQUE_RECTANGLE, 3);
-                            out.eliminations.push_back({r_a, elim_d});
-                            out.eliminations.push_back({r_b, elim_d});
-                            if (detail != nullptr) {
-                                *detail = "UR Type 4 {" + std::to_string(a) + "," + std::to_string(b) +
-                                          "} strong " + std::to_string(strong_d) + " in " + unit_name(u) +
-                                          " (" + join_cells(rect.data(), 4) + ") roofs " +
-                                          cell_name(r_a) + "," + cell_name(r_b) + " -> elim " +
-                                          std::to_string(elim_d);
-                            }
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return false;
-}
-
-bool find_ur_type5(const Board& board, Step& out, std::string* detail) {
-    for (const auto& rect : UR_RECTS) {
-        const uint8_t q0 = rect[0], q1 = rect[1], q2 = rect[2], q3 = rect[3];
-        if (board.values[q0] || board.values[q1] || board.values[q2] || board.values[q3]) continue;
-        const uint16_t common = static_cast<uint16_t>(
-            board.cands[q0] & board.cands[q1] & board.cands[q2] & board.cands[q3]);
-        if (popcount9(common) < 2) continue;
-
-        const CellMask rect_mask = CELL_BIT[q0] | CELL_BIT[q1] | CELL_BIT[q2] | CELL_BIT[q3];
-        std::array<uint8_t, 9> digits{};
-        int nd = 0;
-        for_each_digit(common, [&](uint8_t d) { digits[nd++] = d; });
-
-        for (int ia = 0; ia < nd; ++ia) {
-            for (int ib = ia + 1; ib < nd; ++ib) {
-                const uint8_t a = digits[ia];
-                const uint8_t b = digits[ib];
-                const uint16_t pair_mask = static_cast<uint16_t>(BIT[a] | BIT[b]);
-                std::array<uint8_t, 4> roofs{};
-                int n_roof = 0;
-                for (uint8_t q : rect) {
-                    if (board.cands[q] != pair_mask) roofs[n_roof++] = q;
-                }
-                if (n_roof != 2 && n_roof != 3) continue;
-                if (n_roof == 2 && PEER_MASK[roofs[0]].test(roofs[1])) continue;
-
-                const uint16_t extra0 = static_cast<uint16_t>(board.cands[roofs[0]] & (kAllCands ^ pair_mask));
-                if (popcount9(extra0) != 1) continue;
-                bool all_same = true;
-                for (int r = 1; r < n_roof; ++r) {
-                    if ((board.cands[roofs[r]] & (kAllCands ^ pair_mask)) != extra0) {
-                        all_same = false;
-                        break;
-                    }
-                }
-                if (!all_same) continue;
-
-                const uint8_t x = lsb_digit(extra0);
-                CellMask target_mask = ALL_CELLS_MASK;
-                for (int r = 0; r < n_roof; ++r) target_mask &= PEER_MASK[roofs[r]];
-                target_mask &= ~rect_mask;
-                if (target_mask.none()) continue;
-
-                out.reset(Tech::UNIQUE_RECTANGLE, 3);
-                target_mask.for_each([&](uint8_t t) {
-                    if (board.values[t] == 0 && (board.cands[t] & extra0)) {
-                        out.eliminations.push_back({t, x});
-                    }
-                });
-                if (!out.eliminations.empty()) {
+                std::array<uint8_t, 3> partners{};
+                int pm = 0;
+                uint16_t subset_mask = 0;
+                if (try_ur_type3_in_unit(
+                        board, u, r_a, r_b, pair_mask, union_extra, n_extra,
+                        out, partners, pm, subset_mask)) {
                     if (detail != nullptr) {
-                        *detail = "UR Type 5 {" + std::to_string(a) + "," + std::to_string(b) +
-                                  "}+{" + std::to_string(x) + "} (" + join_cells(rect.data(), 4) +
-                                  ") roofs " + join_cells(roofs.data(), n_roof);
+                        *detail = "UR Type 3 {" + std::to_string(a) + "," + std::to_string(b) +
+                                  "} subset={" + join_digits_mask(subset_mask) + "} in " +
+                                  unit_name(u) + " (" + join_cells(rect.data(), 4) + ") roofs " +
+                                  cell_name(r_a) + "," + cell_name(r_b) + " partners=[" +
+                                  join_cells(partners.data(), pm) + "]";
                     }
                     return true;
                 }
@@ -820,100 +754,298 @@ bool find_ur_type5(const Board& board, Step& out, std::string* detail) {
     return false;
 }
 
-bool find_ur_type6(const Board& board, Step& out, std::string* detail) {
+bool find_ur_type4(
+    const Board& board,
+    const std::array<uint16_t, kUnits>& placed,
+    Step& out,
+    std::string* detail) {
     for (const auto& rect : UR_RECTS) {
         const uint8_t q0 = rect[0], q1 = rect[1], q2 = rect[2], q3 = rect[3];
         if (board.values[q0] || board.values[q1] || board.values[q2] || board.values[q3]) continue;
-        const uint16_t common = static_cast<uint16_t>(
-            board.cands[q0] & board.cands[q1] & board.cands[q2] & board.cands[q3]);
-        if (popcount9(common) < 2) continue;
+
+        std::array<UrPairCand, 4> pairs{};
+        const int np = rect_pair_candidates(rect, board, placed, pairs);
+        for (int pi = 0; pi < np; ++pi) {
+            const uint8_t a = pairs[pi].a;
+            const uint8_t b = pairs[pi].b;
+            const uint16_t pair_mask = pairs[pi].mask;
+            std::array<uint8_t, 4> roofs{};
+            int n_roof = 0;
+            for (uint8_t q : rect) {
+                if (board.cands[q] != pair_mask) roofs[n_roof++] = q;
+            }
+            if (n_roof != 2) continue;
+            const uint8_t r_a = roofs[0];
+            const uint8_t r_b = roofs[1];
+            if (!PEER_MASK[r_a].test(r_b)) continue;
+            if ((board.cands[r_a] & pair_mask) == 0 || (board.cands[r_b] & pair_mask) == 0) continue;
+
+            for (uint8_t u : CELL_UNITS[r_a]) {
+                if (u != CELL_UNITS[r_b][0] && u != CELL_UNITS[r_b][1] && u != CELL_UNITS[r_b][2]) {
+                    continue;
+                }
+                const auto& unit = UNITS[u];
+                const std::array<std::pair<uint8_t, uint8_t>, 2> order = {{{a, b}, {b, a}}};
+                for (const auto [strong_d, elim_d] : order) {
+                    const uint16_t s_bit = BIT[strong_d];
+                    if ((board.cands[r_a] & s_bit) == 0 || (board.cands[r_b] & s_bit) == 0) continue;
+                    const uint16_t e_bit = BIT[elim_d];
+                    const bool has_a = (board.cands[r_a] & e_bit) != 0;
+                    const bool has_b = (board.cands[r_b] & e_bit) != 0;
+                    if (!has_a && !has_b) continue;
+
+                    bool confined = true;
+                    for (uint8_t c : unit) {
+                        if (c != r_a && c != r_b && board.values[c] == 0 && (board.cands[c] & s_bit)) {
+                            confined = false;
+                            break;
+                        }
+                    }
+                    if (confined) {
+                        out.reset(Tech::UNIQUE_RECTANGLE, 3);
+                        if (has_a) out.eliminations.push_back({r_a, elim_d});
+                        if (has_b) out.eliminations.push_back({r_b, elim_d});
+                        if (detail != nullptr) {
+                            *detail = "UR Type 4 {" + std::to_string(a) + "," + std::to_string(b) +
+                                      "} strong " + std::to_string(strong_d) + " in " + unit_name(u) +
+                                      " (" + join_cells(rect.data(), 4) + ") roofs " +
+                                      cell_name(r_a) + "," + cell_name(r_b) + " -> elim " +
+                                      std::to_string(elim_d);
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool find_ur_type5(
+    const Board& board,
+    const std::array<uint16_t, kUnits>& placed,
+    Step& out,
+    std::string* detail) {
+    for (const auto& rect : UR_RECTS) {
+        const uint8_t q0 = rect[0], q1 = rect[1], q2 = rect[2], q3 = rect[3];
+        if (board.values[q0] || board.values[q1] || board.values[q2] || board.values[q3]) continue;
+
+        const CellMask rect_mask = CELL_BIT[q0] | CELL_BIT[q1] | CELL_BIT[q2] | CELL_BIT[q3];
+        std::array<UrPairCand, 4> pairs{};
+        const int np = rect_pair_candidates(rect, board, placed, pairs);
+        for (int pi = 0; pi < np; ++pi) {
+            const uint8_t a = pairs[pi].a;
+            const uint8_t b = pairs[pi].b;
+            const uint16_t pair_mask = pairs[pi].mask;
+            std::array<uint8_t, 4> roofs{};
+            int n_roof = 0;
+            for (uint8_t q : rect) {
+                if (board.cands[q] != pair_mask) roofs[n_roof++] = q;
+            }
+            if (n_roof != 2 && n_roof != 3) continue;
+            if (n_roof == 2 && PEER_MASK[roofs[0]].test(roofs[1])) continue;
+            bool all_have_pair = true;
+            for (int r = 0; r < n_roof; ++r) {
+                if ((board.cands[roofs[r]] & pair_mask) == 0) {
+                    all_have_pair = false;
+                    break;
+                }
+            }
+            if (!all_have_pair) continue;
+
+            const uint16_t extra0 = static_cast<uint16_t>(board.cands[roofs[0]] & (kAllCands ^ pair_mask));
+            if (popcount9(extra0) != 1) continue;
+            bool all_same = true;
+            for (int r = 1; r < n_roof; ++r) {
+                if ((board.cands[roofs[r]] & (kAllCands ^ pair_mask)) != extra0) {
+                    all_same = false;
+                    break;
+                }
+            }
+            if (!all_same) continue;
+
+            const uint8_t x = lsb_digit(extra0);
+            CellMask target_mask = ALL_CELLS_MASK;
+            for (int r = 0; r < n_roof; ++r) target_mask &= PEER_MASK[roofs[r]];
+            target_mask &= ~rect_mask;
+            if (target_mask.none()) continue;
+
+            out.reset(Tech::UNIQUE_RECTANGLE, 3);
+            target_mask.for_each([&](uint8_t t) {
+                if (board.values[t] == 0 && (board.cands[t] & extra0)) {
+                    out.eliminations.push_back({t, x});
+                }
+            });
+            if (!out.eliminations.empty()) {
+                if (detail != nullptr) {
+                    *detail = "UR Type 5 {" + std::to_string(a) + "," + std::to_string(b) +
+                              "}+{" + std::to_string(x) + "} (" + join_cells(rect.data(), 4) +
+                              ") roofs " + join_cells(roofs.data(), n_roof);
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool find_ur_type6(
+    const Board& board,
+    const std::array<uint16_t, kUnits>& placed,
+    Step& out,
+    std::string* detail) {
+    for (const auto& rect : UR_RECTS) {
+        const uint8_t q0 = rect[0], q1 = rect[1], q2 = rect[2], q3 = rect[3];
+        if (board.values[q0] || board.values[q1] || board.values[q2] || board.values[q3]) continue;
 
         const uint8_t r1 = ROW[q0], r2 = ROW[q2];
         const uint8_t c1 = COL[q0], c2 = COL[q1];
-        std::array<uint8_t, 9> digits{};
-        int nd = 0;
-        for_each_digit(common, [&](uint8_t d) { digits[nd++] = d; });
+        std::array<UrPairCand, 4> pairs{};
+        const int np = rect_pair_candidates(rect, board, placed, pairs);
+        for (int pi = 0; pi < np; ++pi) {
+            const uint8_t a = pairs[pi].a;
+            const uint8_t b = pairs[pi].b;
+            const uint16_t pair_mask = pairs[pi].mask;
+            const bool f0 = (board.cands[q0] == pair_mask);
+            const bool f1 = (board.cands[q1] == pair_mask);
+            const bool f2 = (board.cands[q2] == pair_mask);
+            const bool f3 = (board.cands[q3] == pair_mask);
+            uint8_t roof0 = 0, roof1 = 0;
+            if (f0 && f3 && !f1 && !f2) {
+                roof0 = q1;
+                roof1 = q2;
+            } else if (f1 && f2 && !f0 && !f3) {
+                roof0 = q0;
+                roof1 = q3;
+            } else {
+                continue;
+            }
+            if ((board.cands[roof0] & pair_mask) == 0 || (board.cands[roof1] & pair_mask) == 0) continue;
 
-        for (int ia = 0; ia < nd; ++ia) {
-            for (int ib = ia + 1; ib < nd; ++ib) {
-                const uint8_t a = digits[ia];
-                const uint8_t b = digits[ib];
-                const uint16_t pair_mask = static_cast<uint16_t>(BIT[a] | BIT[b]);
-                const bool f0 = (board.cands[q0] == pair_mask);
-                const bool f1 = (board.cands[q1] == pair_mask);
-                const bool f2 = (board.cands[q2] == pair_mask);
-                const bool f3 = (board.cands[q3] == pair_mask);
-                uint8_t roof0 = 0, roof1 = 0;
-                if (f0 && f3 && !f1 && !f2) {
-                    roof0 = q1;
-                    roof1 = q2;
-                } else if (f1 && f2 && !f0 && !f3) {
-                    roof0 = q0;
-                    roof1 = q3;
-                } else {
-                    continue;
+            // Locked inner order: d_strong in (a, b) -> parallel rows (r1, r2) -> parallel cols (c1, c2)
+            const std::array<uint8_t, 2> ds = {a, b};
+            for (uint8_t d_strong : ds) {
+                const uint16_t s_bit = BIT[d_strong];
+                if ((board.cands[roof0] & s_bit) == 0 || (board.cands[roof1] & s_bit) == 0) continue;
+
+                bool rows_ok = true;
+                for (uint8_t c : ROWS[r1]) {
+                    if (c != q0 && c != q1 && board.values[c] == 0 && (board.cands[c] & s_bit)) {
+                        rows_ok = false;
+                        break;
+                    }
                 }
-
-                // Locked inner order: d_strong in (a, b) -> parallel rows (r1, r2) -> parallel cols (c1, c2)
-                const std::array<uint8_t, 2> ds = {a, b};
-                for (uint8_t d_strong : ds) {
-                    const uint16_t s_bit = BIT[d_strong];
-                    bool rows_ok = true;
-                    for (uint8_t c : ROWS[r1]) {
-                        if (c != q0 && c != q1 && board.values[c] == 0 && (board.cands[c] & s_bit)) {
+                if (rows_ok) {
+                    for (uint8_t c : ROWS[r2]) {
+                        if (c != q2 && c != q3 && board.values[c] == 0 && (board.cands[c] & s_bit)) {
                             rows_ok = false;
                             break;
                         }
                     }
-                    if (rows_ok) {
-                        for (uint8_t c : ROWS[r2]) {
-                            if (c != q2 && c != q3 && board.values[c] == 0 && (board.cands[c] & s_bit)) {
-                                rows_ok = false;
-                                break;
-                            }
-                        }
+                }
+                if (rows_ok) {
+                    out.reset(Tech::UNIQUE_RECTANGLE, 3);
+                    out.eliminations.push_back({roof0, d_strong});
+                    out.eliminations.push_back({roof1, d_strong});
+                    if (detail != nullptr) {
+                        *detail = "UR Type 6 {" + std::to_string(a) + "," + std::to_string(b) +
+                                  "} strong " + std::to_string(d_strong) + " in r" +
+                                  std::to_string(r1 + 1) + ",r" + std::to_string(r2 + 1) +
+                                  " (" + join_cells(rect.data(), 4) + ") roofs " +
+                                  cell_name(roof0) + "," + cell_name(roof1) + " -> elim " +
+                                  std::to_string(d_strong);
                     }
-                    if (rows_ok) {
-                        out.reset(Tech::UNIQUE_RECTANGLE, 3);
-                        out.eliminations.push_back({roof0, d_strong});
-                        out.eliminations.push_back({roof1, d_strong});
-                        if (detail != nullptr) {
-                            *detail = "UR Type 6 {" + std::to_string(a) + "," + std::to_string(b) +
-                                      "} strong " + std::to_string(d_strong) + " in r" +
-                                      std::to_string(r1 + 1) + ",r" + std::to_string(r2 + 1) +
-                                      " (" + join_cells(rect.data(), 4) + ") roofs " +
-                                      cell_name(roof0) + "," + cell_name(roof1) + " -> elim " +
-                                      std::to_string(d_strong);
-                        }
-                        return true;
-                    }
+                    return true;
+                }
 
-                    bool cols_ok = true;
-                    for (uint8_t c : COLS[c1]) {
-                        if (c != q0 && c != q2 && board.values[c] == 0 && (board.cands[c] & s_bit)) {
+                bool cols_ok = true;
+                for (uint8_t c : COLS[c1]) {
+                    if (c != q0 && c != q2 && board.values[c] == 0 && (board.cands[c] & s_bit)) {
+                        cols_ok = false;
+                        break;
+                    }
+                }
+                if (cols_ok) {
+                    for (uint8_t c : COLS[c2]) {
+                        if (c != q1 && c != q3 && board.values[c] == 0 && (board.cands[c] & s_bit)) {
                             cols_ok = false;
                             break;
                         }
                     }
-                    if (cols_ok) {
-                        for (uint8_t c : COLS[c2]) {
-                            if (c != q1 && c != q3 && board.values[c] == 0 && (board.cands[c] & s_bit)) {
-                                cols_ok = false;
-                                break;
-                            }
+                }
+                if (cols_ok) {
+                    out.reset(Tech::UNIQUE_RECTANGLE, 3);
+                    out.eliminations.push_back({roof0, d_strong});
+                    out.eliminations.push_back({roof1, d_strong});
+                    if (detail != nullptr) {
+                        *detail = "UR Type 6 {" + std::to_string(a) + "," + std::to_string(b) +
+                                  "} strong " + std::to_string(d_strong) + " in c" +
+                                  std::to_string(c1 + 1) + ",c" + std::to_string(c2 + 1) +
+                                  " (" + join_cells(rect.data(), 4) + ") roofs " +
+                                  cell_name(roof0) + "," + cell_name(roof1) + " -> elim " +
+                                  std::to_string(d_strong);
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool find_hidden_ur(
+    const Board& board,
+    const std::array<uint16_t, kUnits>& placed,
+    Step& out,
+    std::string* detail) {
+    for (const auto& rect : UR_RECTS) {
+        const uint8_t q0 = rect[0], q1 = rect[1], q2 = rect[2], q3 = rect[3];
+        if (board.values[q0] || board.values[q1] || board.values[q2] || board.values[q3]) continue;
+
+        std::array<UrPairCand, 4> pairs{};
+        const int np = rect_pair_candidates(rect, board, placed, pairs);
+        for (int pi = 0; pi < np; ++pi) {
+            const uint8_t a = pairs[pi].a;
+            const uint8_t b = pairs[pi].b;
+            const uint16_t pair_mask = pairs[pi].mask;
+            for (int f_idx = 0; f_idx < 4; ++f_idx) {
+                if (board.cands[rect[f_idx]] != pair_mask) continue;
+                const int opp_idx = 3 - f_idx;
+                const uint8_t opp = rect[opp_idx];
+                const uint8_t adj_r = rect[opp_idx ^ 1];
+                const uint8_t adj_c = rect[opp_idx ^ 2];
+                const auto& row_u = ROWS[ROW[opp]];
+                const auto& col_u = COLS[COL[opp]];
+
+                const std::array<std::pair<uint8_t, uint8_t>, 2> order = {{{a, b}, {b, a}}};
+                for (const auto [keep_d, elim_d] : order) {
+                    if ((board.cands[opp] & BIT[elim_d]) == 0) continue;
+                    const uint16_t k_bit = BIT[keep_d];
+                    if ((board.cands[adj_r] & k_bit) == 0 || (board.cands[adj_c] & k_bit) == 0) continue;
+
+                    bool row_ok = true;
+                    for (uint8_t c : row_u) {
+                        if (c != opp && c != adj_r && board.values[c] == 0 && (board.cands[c] & k_bit)) {
+                            row_ok = false;
+                            break;
                         }
                     }
-                    if (cols_ok) {
+                    if (!row_ok) continue;
+                    bool col_ok = true;
+                    for (uint8_t c : col_u) {
+                        if (c != opp && c != adj_c && board.values[c] == 0 && (board.cands[c] & k_bit)) {
+                            col_ok = false;
+                            break;
+                        }
+                    }
+                    if (col_ok) {
                         out.reset(Tech::UNIQUE_RECTANGLE, 3);
-                        out.eliminations.push_back({roof0, d_strong});
-                        out.eliminations.push_back({roof1, d_strong});
+                        out.eliminations.push_back({opp, elim_d});
                         if (detail != nullptr) {
-                            *detail = "UR Type 6 {" + std::to_string(a) + "," + std::to_string(b) +
-                                      "} strong " + std::to_string(d_strong) + " in c" +
-                                      std::to_string(c1 + 1) + ",c" + std::to_string(c2 + 1) +
-                                      " (" + join_cells(rect.data(), 4) + ") roofs " +
-                                      cell_name(roof0) + "," + cell_name(roof1) + " -> elim " +
-                                      std::to_string(d_strong);
+                            *detail = "Hidden UR {" + std::to_string(a) + "," + std::to_string(b) +
+                                      "} floor " + cell_name(rect[f_idx]) + " strong " +
+                                      std::to_string(keep_d) + " at " + cell_name(opp) + " (" +
+                                      join_cells(rect.data(), 4) + ") -> elim " + std::to_string(elim_d);
                         }
                         return true;
                     }
@@ -924,74 +1056,23 @@ bool find_ur_type6(const Board& board, Step& out, std::string* detail) {
     return false;
 }
 
-bool find_hidden_ur(const Board& board, Step& out, std::string* detail) {
-    for (const auto& rect : UR_RECTS) {
-        const uint8_t q0 = rect[0], q1 = rect[1], q2 = rect[2], q3 = rect[3];
-        if (board.values[q0] || board.values[q1] || board.values[q2] || board.values[q3]) continue;
-        const uint16_t common = static_cast<uint16_t>(
-            board.cands[q0] & board.cands[q1] & board.cands[q2] & board.cands[q3]);
-        if (popcount9(common) < 2) continue;
-
-        std::array<uint8_t, 9> digits{};
-        int nd = 0;
-        for_each_digit(common, [&](uint8_t d) { digits[nd++] = d; });
-
-        for (int ia = 0; ia < nd; ++ia) {
-            for (int ib = ia + 1; ib < nd; ++ib) {
-                const uint8_t a = digits[ia];
-                const uint8_t b = digits[ib];
-                const uint16_t pair_mask = static_cast<uint16_t>(BIT[a] | BIT[b]);
-                for (int f_idx = 0; f_idx < 4; ++f_idx) {
-                    if (board.cands[rect[f_idx]] != pair_mask) continue;
-                    const int opp_idx = 3 - f_idx;
-                    const uint8_t opp = rect[opp_idx];
-                    const uint8_t adj_r = rect[opp_idx ^ 1];
-                    const uint8_t adj_c = rect[opp_idx ^ 2];
-                    const auto& row_u = ROWS[ROW[opp]];
-                    const auto& col_u = COLS[COL[opp]];
-
-                    const std::array<std::pair<uint8_t, uint8_t>, 2> order = {{{a, b}, {b, a}}};
-                    for (const auto [keep_d, elim_d] : order) {
-                        const uint16_t k_bit = BIT[keep_d];
-                        bool row_ok = true;
-                        for (uint8_t c : row_u) {
-                            if (c != opp && c != adj_r && board.values[c] == 0 && (board.cands[c] & k_bit)) {
-                                row_ok = false;
-                                break;
-                            }
-                        }
-                        if (!row_ok) continue;
-                        bool col_ok = true;
-                        for (uint8_t c : col_u) {
-                            if (c != opp && c != adj_c && board.values[c] == 0 && (board.cands[c] & k_bit)) {
-                                col_ok = false;
-                                break;
-                            }
-                        }
-                        if (col_ok) {
-                            out.reset(Tech::UNIQUE_RECTANGLE, 3);
-                            out.eliminations.push_back({opp, elim_d});
-                            if (detail != nullptr) {
-                                *detail = "Hidden UR {" + std::to_string(a) + "," + std::to_string(b) +
-                                          "} floor " + cell_name(rect[f_idx]) + " strong " +
-                                          std::to_string(keep_d) + " at " + cell_name(opp) + " (" +
-                                          join_cells(rect.data(), 4) + ") -> elim " + std::to_string(elim_d);
-                            }
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return false;
-}
-
-bool find_unique_loop_6(const Board& board, Step& out, std::string* detail) {
+bool find_unique_loop_6(
+    const Board& board,
+    const std::array<uint16_t, kUnits>& placed,
+    Step& out,
+    std::string* detail) {
     for (uint8_t a = 1; a <= 8; ++a) {
         const uint16_t bit_a = BIT[a];
         for (uint8_t b = static_cast<uint8_t>(a + 1); b <= 9; ++b) {
             const uint16_t pair_mask = static_cast<uint16_t>(bit_a | BIT[b]);
+
+            int n_floors_raw = 0;
+            for (uint8_t c = 0; c < kCells; ++c) {
+                if (board.values[c] == 0 && board.cands[c] == pair_mask) {
+                    ++n_floors_raw;
+                }
+            }
+            if (n_floors_raw < 4) continue;
 
             std::array<uint8_t, kCells> pool{};
             int n_pool = 0;
@@ -1000,7 +1081,12 @@ bool find_unique_loop_6(const Board& board, Step& out, std::string* detail) {
             int n_floors = 0;
 
             for (uint8_t c = 0; c < kCells; ++c) {
-                if (board.values[c] == 0 && (board.cands[c] & pair_mask) == pair_mask) {
+                if (board.values[c] == 0 && (board.cands[c] & pair_mask) != 0) {
+                    const uint16_t cell_placed = static_cast<uint16_t>(
+                        placed[CELL_UNITS[c][0]] |
+                        placed[CELL_UNITS[c][1]] |
+                        placed[CELL_UNITS[c][2]]);
+                    if ((cell_placed & pair_mask) != 0) continue;
                     pool[n_pool++] = c;
                     pool_mask.set(c);
                     if (board.cands[c] != pair_mask) {
@@ -1088,15 +1174,20 @@ bool find_unique_loop_6(const Board& board, Step& out, std::string* detail) {
                                     // 1. UL-6 Type 1 (1 roof)
                                     if (n_roof == 1) {
                                         const uint8_t r = roofs[0];
-                                        out.reset(Tech::UNIQUE_RECTANGLE, 3);
-                                        out.eliminations.push_back({r, a});
-                                        out.eliminations.push_back({r, b});
-                                        if (detail != nullptr) {
-                                            *detail = "Unique Loop (6) Type 1 {" + std::to_string(a) +
-                                                      "," + std::to_string(b) + "} (" +
-                                                      join_cells(path.data(), 6) + ") roof " + cell_name(r);
+                                        const uint16_t hit = static_cast<uint16_t>(board.cands[r] & pair_mask);
+                                        if (hit != 0) {
+                                            out.reset(Tech::UNIQUE_RECTANGLE, 3);
+                                            for_each_digit(hit, [&](uint8_t d) {
+                                                out.eliminations.push_back({r, d});
+                                            });
+                                            if (detail != nullptr) {
+                                                *detail = "Unique Loop (6) Type 1 {" + std::to_string(a) +
+                                                          "," + std::to_string(b) + "} (" +
+                                                          join_cells(path.data(), 6) + ") roof " + cell_name(r);
+                                            }
+                                            return true;
                                         }
-                                        return true;
+                                        continue;
                                     }
 
                                     // n_roof == 2 (r_a < r_b)
@@ -1176,6 +1267,15 @@ bool find_unique_loop_6(const Board& board, Step& out, std::string* detail) {
                                         const std::array<std::pair<uint8_t, uint8_t>, 2> order = {{{a, b}, {b, a}}};
                                         for (const auto [strong_d, elim_d] : order) {
                                             const uint16_t s_bit = BIT[strong_d];
+                                            if ((board.cands[r_a] & s_bit) == 0 ||
+                                                (board.cands[r_b] & s_bit) == 0) {
+                                                continue;
+                                            }
+                                            const uint16_t e_bit = BIT[elim_d];
+                                            const bool has_a = (board.cands[r_a] & e_bit) != 0;
+                                            const bool has_b = (board.cands[r_b] & e_bit) != 0;
+                                            if (!has_a && !has_b) continue;
+
                                             bool confined = true;
                                             for (uint8_t c : unit) {
                                                 if (c != r_a && c != r_b && board.values[c] == 0 &&
@@ -1186,8 +1286,8 @@ bool find_unique_loop_6(const Board& board, Step& out, std::string* detail) {
                                             }
                                             if (confined) {
                                                 out.reset(Tech::UNIQUE_RECTANGLE, 3);
-                                                out.eliminations.push_back({r_a, elim_d});
-                                                out.eliminations.push_back({r_b, elim_d});
+                                                if (has_a) out.eliminations.push_back({r_a, elim_d});
+                                                if (has_b) out.eliminations.push_back({r_b, elim_d});
                                                 if (detail != nullptr) {
                                                     *detail = "Unique Loop (6) Type 4 {" + std::to_string(a) +
                                                               "," + std::to_string(b) + "} strong " +
@@ -1446,8 +1546,10 @@ bool find_empty_rectangle(const Board& board, Step& out, std::string* detail) {
             for (uint8_t er_row : BOX_ROWS[b]) {
                 for (uint8_t er_col_u : BOX_COLS[b]) {
                     const uint8_t er_col = static_cast<uint8_t>(er_col_u - 9);
-                    bool has_row_arm = false;
-                    bool has_col_arm = false;
+                    std::array<uint8_t, 2> row_arm{};
+                    int n_row_arm = 0;
+                    std::array<uint8_t, 2> col_arm{};
+                    int n_col_arm = 0;
                     bool valid_er = true;
                     for (int i = 0; i < n_bp; ++i) {
                         uint8_t cell = box_pos[i];
@@ -1457,10 +1559,10 @@ bool find_empty_rectangle(const Board& board, Step& out, std::string* detail) {
                             valid_er = false;
                             break;
                         }
-                        if (on_r && !on_c) has_row_arm = true;
-                        else if (on_c && !on_r) has_col_arm = true;
+                        if (on_r && !on_c) row_arm[n_row_arm++] = cell;
+                        else if (on_c && !on_r) col_arm[n_col_arm++] = cell;
                     }
-                    if (!(valid_er && has_row_arm && has_col_arm)) continue;
+                    if (!(valid_er && n_row_arm > 0 && n_col_arm > 0)) continue;
 
                     // Row conjugate pairs outside box b
                     for (int ri = 0; ri < n_rp; ++ri) {
@@ -1470,17 +1572,38 @@ bool find_empty_rectangle(const Board& board, Step& out, std::string* detail) {
                         for (const auto [p_in, p_out] : ord) {
                             if (COL[p_in] != er_col) continue;
                             const uint8_t target = static_cast<uint8_t>(er_row * 9 + COL[p_out]);
-                            if (BOX[target] != b && board.values[target] == 0 && (board.cands[target] & bit)) {
-                                out.reset(Tech::EMPTY_RECTANGLE, 3);
-                                out.eliminations.push_back({target, d});
-                                if (detail != nullptr) {
-                                    *detail = "Empty Rectangle d=" + std::to_string(d) + " b" +
-                                              std::to_string(b + 1) + " (r" + std::to_string(er_row + 1) +
-                                              ",c" + std::to_string(er_col + 1) + ") + r" +
-                                              std::to_string(pr + 1) + " (" + cell_name(p0) + "," +
-                                              cell_name(p1) + ")";
+                            if (BOX[target] != b) {
+                                if (board.values[target] == 0 && (board.cands[target] & bit)) {
+                                    out.reset(Tech::EMPTY_RECTANGLE, 3);
+                                    out.eliminations.push_back({target, d});
+                                    if (detail != nullptr) {
+                                        *detail = "Empty Rectangle d=" + std::to_string(d) + " b" +
+                                                  std::to_string(b + 1) + " (r" + std::to_string(er_row + 1) +
+                                                  ",c" + std::to_string(er_col + 1) + ") + r" +
+                                                  std::to_string(pr + 1) + " (" + cell_name(p0) + "," +
+                                                  cell_name(p1) + ")";
+                                    }
+                                    return true;
                                 }
-                                return true;
+                            } else if (n_row_arm == 1 && target == row_arm[0]) {
+                                const uint8_t arm_cell = row_arm[0];
+                                out.reset(Tech::EMPTY_RECTANGLE, 3);
+                                for (uint8_t c : COLS[COL[p_out]]) {
+                                    if (c != arm_cell && c != p_out &&
+                                        board.values[c] == 0 && (board.cands[c] & bit)) {
+                                        out.eliminations.push_back({c, d});
+                                    }
+                                }
+                                if (!out.eliminations.empty()) {
+                                    if (detail != nullptr) {
+                                        *detail = "Empty Rectangle d=" + std::to_string(d) + " b" +
+                                                  std::to_string(b + 1) + " (r" + std::to_string(er_row + 1) +
+                                                  ",c" + std::to_string(er_col + 1) + ") + r" +
+                                                  std::to_string(pr + 1) + " (" + cell_name(p0) + "," +
+                                                  cell_name(p1) + ")";
+                                    }
+                                    return true;
+                                }
                             }
                         }
                     }
@@ -1493,17 +1616,38 @@ bool find_empty_rectangle(const Board& board, Step& out, std::string* detail) {
                         for (const auto [p_in, p_out] : ord) {
                             if (ROW[p_in] != er_row) continue;
                             const uint8_t target = static_cast<uint8_t>(ROW[p_out] * 9 + er_col);
-                            if (BOX[target] != b && board.values[target] == 0 && (board.cands[target] & bit)) {
-                                out.reset(Tech::EMPTY_RECTANGLE, 3);
-                                out.eliminations.push_back({target, d});
-                                if (detail != nullptr) {
-                                    *detail = "Empty Rectangle d=" + std::to_string(d) + " b" +
-                                              std::to_string(b + 1) + " (r" + std::to_string(er_row + 1) +
-                                              ",c" + std::to_string(er_col + 1) + ") + c" +
-                                              std::to_string(pc + 1) + " (" + cell_name(p0) + "," +
-                                              cell_name(p1) + ")";
+                            if (BOX[target] != b) {
+                                if (board.values[target] == 0 && (board.cands[target] & bit)) {
+                                    out.reset(Tech::EMPTY_RECTANGLE, 3);
+                                    out.eliminations.push_back({target, d});
+                                    if (detail != nullptr) {
+                                        *detail = "Empty Rectangle d=" + std::to_string(d) + " b" +
+                                                  std::to_string(b + 1) + " (r" + std::to_string(er_row + 1) +
+                                                  ",c" + std::to_string(er_col + 1) + ") + c" +
+                                                  std::to_string(pc + 1) + " (" + cell_name(p0) + "," +
+                                                  cell_name(p1) + ")";
+                                    }
+                                    return true;
                                 }
-                                return true;
+                            } else if (n_col_arm == 1 && target == col_arm[0]) {
+                                const uint8_t arm_cell = col_arm[0];
+                                out.reset(Tech::EMPTY_RECTANGLE, 3);
+                                for (uint8_t c : ROWS[ROW[p_out]]) {
+                                    if (c != arm_cell && c != p_out &&
+                                        board.values[c] == 0 && (board.cands[c] & bit)) {
+                                        out.eliminations.push_back({c, d});
+                                    }
+                                }
+                                if (!out.eliminations.empty()) {
+                                    if (detail != nullptr) {
+                                        *detail = "Empty Rectangle d=" + std::to_string(d) + " b" +
+                                                  std::to_string(b + 1) + " (r" + std::to_string(er_row + 1) +
+                                                  ",c" + std::to_string(er_col + 1) + ") + c" +
+                                                  std::to_string(pc + 1) + " (" + cell_name(p0) + "," +
+                                                  cell_name(p1) + ")";
+                                    }
+                                    return true;
+                                }
                             }
                         }
                     }
@@ -1746,7 +1890,50 @@ bool find_wxyz_wing(const Board& board, Step& out, std::string* detail) {
                         }
                     }
 
-                    if (non_res_d <= 0) continue;
+                    if (non_res_d < 0) continue;
+
+                    const CellMask quad_mask = p_bit | b1 | b2 | CELL_BIT[w3];
+                    if (non_res_d == 0) {
+                        // Locked (Type-0) WXYZ-Wing: all 4 digits restricted, but exclude
+                        // single-unit Naked Quads (handled by find_naked_quad).
+                        if ((ROW[pivot] == ROW[w1] && ROW[pivot] == ROW[w2] && ROW[pivot] == ROW[w3]) ||
+                            (COL[pivot] == COL[w1] && COL[pivot] == COL[w2] && COL[pivot] == COL[w3]) ||
+                            (BOX[pivot] == BOX[w1] && BOX[pivot] == BOX[w2] && BOX[pivot] == BOX[w3])) {
+                            continue;
+                        }
+                        out.reset(Tech::XYZ_WING, 3);
+                        for_each_digit(u_mask, [&](uint8_t d) {
+                            const uint16_t d_bit = BIT[d];
+                            CellMask target_mask = ALL_CELLS_MASK;
+                            for (uint8_t c : quad) {
+                                if (board.cands[c] & d_bit) target_mask &= PEER_MASK[c];
+                            }
+                            target_mask &= ~quad_mask;
+                            if (target_mask.any()) {
+                                target_mask.for_each([&](uint8_t t) {
+                                    if (board.values[t] == 0 && (board.cands[t] & d_bit)) {
+                                        out.eliminations.push_back({t, d});
+                                    }
+                                });
+                            }
+                        });
+                        if (!out.eliminations.empty()) {
+                            std::sort(
+                                out.eliminations.begin(),
+                                out.eliminations.end(),
+                                [](CellDigit lhs, CellDigit rhs) {
+                                    return lhs.cell != rhs.cell ? lhs.cell < rhs.cell
+                                                                : lhs.digit < rhs.digit;
+                                });
+                            if (detail != nullptr) {
+                                *detail = "Locked WXYZ-Wing pivot " + cell_name(pivot) +
+                                          " wings " + cell_name(w1) + "," + cell_name(w2) + "," +
+                                          cell_name(w3);
+                            }
+                            return true;
+                        }
+                        continue;
+                    }
 
                     const uint8_t z = static_cast<uint8_t>(non_res_d);
                     const uint16_t z_bit = BIT[z];
@@ -1754,7 +1941,7 @@ bool find_wxyz_wing(const Board& board, Step& out, std::string* detail) {
                     for (uint8_t c : quad) {
                         if (z_mask.test(c)) target_mask &= PEER_MASK[c];
                     }
-                    target_mask &= ~(p_bit | b1 | b2 | CELL_BIT[w3]);
+                    target_mask &= ~quad_mask;
                     if (target_mask.none()) continue;
 
                     out.reset(Tech::XYZ_WING, 3);
@@ -1779,14 +1966,15 @@ bool find_wxyz_wing(const Board& board, Step& out, std::string* detail) {
 }
 
 bool find_unique_rectangle(const Board& board, Step& out, std::string* detail) {
-    if (find_ur_type1(board, out, detail)) return true;
-    if (find_ur_type2(board, out, detail)) return true;
-    if (find_ur_type3(board, out, detail)) return true;
-    if (find_ur_type4(board, out, detail)) return true;
-    if (find_ur_type5(board, out, detail)) return true;
-    if (find_ur_type6(board, out, detail)) return true;
-    if (find_hidden_ur(board, out, detail)) return true;
-    return find_unique_loop_6(board, out, detail);
+    const auto placed = compute_unit_placed_masks(board);
+    if (find_ur_type1(board, placed, out, detail)) return true;
+    if (find_ur_type2(board, placed, out, detail)) return true;
+    if (find_ur_type3(board, placed, out, detail)) return true;
+    if (find_ur_type4(board, placed, out, detail)) return true;
+    if (find_ur_type5(board, placed, out, detail)) return true;
+    if (find_ur_type6(board, placed, out, detail)) return true;
+    if (find_hidden_ur(board, placed, out, detail)) return true;
+    return find_unique_loop_6(board, placed, out, detail);
 }
 
 bool find_naked_quad(const Board& board, Step& out, std::string* detail) {

@@ -1064,6 +1064,185 @@ int test_tier4_lazy_and_multithread() {
     return 0;
 }
 
+int test_audit_regressions() {
+    auto ws = std::make_unique<Tier4Workspace>();
+    Step s{};
+    std::string detail;
+
+    // 1. Empty Rectangle: same-stack single-cell row arm & same-band single-cell col arm
+    {
+        auto b1 = make_single_digit_board(
+            1, {rc(0, 1), rc(1, 0), rc(2, 0), rc(3, 0), rc(3, 1), rc(6, 1)});
+        CHECK(find_empty_rectangle(b1, s, &detail));
+        CHECK(s.tech == Tech::EMPTY_RECTANGLE && s.eliminations.size() == 1);
+        CHECK(has_elim(s, rc(6, 1), 1));
+
+        // Negative: 2-cell row arm invalidates same-stack elimination
+        b1.cands[rc(0, 2)] |= BIT[1];
+        CHECK(!find_empty_rectangle(b1, s, &detail));
+
+        auto b2 = make_single_digit_board(
+            2, {rc(1, 0), rc(0, 1), rc(0, 2), rc(0, 3), rc(1, 3), rc(1, 6)});
+        CHECK(find_empty_rectangle(b2, s, &detail));
+        CHECK(s.tech == Tech::EMPTY_RECTANGLE && s.eliminations.size() == 1);
+        CHECK(has_elim(s, rc(1, 6), 2));
+    }
+
+    // 2. WXYZ-Wing: Locked (Type-0) fires, single-unit Naked Quad remains excluded
+    {
+        auto b = make_board(
+            dmask({6, 7, 8, 9}),
+            {{rc(0, 0), dmask({1, 2, 3, 4})},
+             {rc(0, 1), dmask({1, 2, 3, 4})},
+             {rc(0, 4), dmask({1, 2})},
+             {rc(1, 0), dmask({3, 4})},
+             {rc(0, 7), dmask({1, 6, 7})},
+             {rc(1, 1), dmask({3, 6, 7})}});
+        CHECK(find_wxyz_wing(b, s, &detail));
+        CHECK(s.tech == Tech::XYZ_WING && detail.find("Locked WXYZ-Wing") != std::string::npos);
+        CHECK(s.eliminations.size() == 2);
+        CHECK(has_elim(s, rc(0, 7), 1) && has_elim(s, rc(1, 1), 3));
+    }
+
+    // 3. Missing-candidate UR 1/2/4, Hidden UR, UL-6 + placed-digit soundness guard
+    {
+        auto b1 = make_board(
+            dmask({4, 5, 6}),
+            {{rc(0, 0), dmask({1, 2})},
+             {rc(0, 1), dmask({1, 2})},
+             {rc(3, 0), dmask({1, 2})},
+             {rc(3, 1), dmask({1, 7})}});
+        CHECK(find_unique_rectangle(b1, s, &detail));
+        CHECK(detail.find("UR Type 1") != std::string::npos);
+        CHECK(s.eliminations.size() == 1 && has_elim(s, rc(3, 1), 1));
+
+        // Soundness guard: placed digit 2 in box 3 blocks UR
+        auto b1_blk = b1;
+        b1_blk.values[rc(4, 2)] = 2;
+        b1_blk.cands[rc(4, 2)] = 0;
+        CHECK(!find_unique_rectangle(b1_blk, s, &detail));
+
+        auto b2 = make_board(
+            dmask({4, 5, 6}),
+            {{rc(0, 0), dmask({1, 2})},
+             {rc(0, 1), dmask({1, 2})},
+             {rc(3, 0), dmask({1, 7})},
+             {rc(3, 1), dmask({2, 7})},
+             {rc(3, 5), dmask({4, 5, 7})}});
+        CHECK(find_unique_rectangle(b2, s, &detail));
+        CHECK(detail.find("UR Type 2") != std::string::npos);
+        CHECK(s.eliminations.size() == 1 && has_elim(s, rc(3, 5), 7));
+
+        auto b4 = make_board(
+            dmask({4, 5, 6}),
+            {{rc(0, 0), dmask({1, 2})},
+             {rc(0, 1), dmask({1, 2})},
+             {rc(3, 0), dmask({1, 7})},
+             {rc(3, 1), dmask({1, 2, 8})}});
+        CHECK(find_unique_rectangle(b4, s, &detail));
+        CHECK(detail.find("UR Type 4") != std::string::npos);
+        CHECK(s.eliminations.size() == 1 && has_elim(s, rc(3, 1), 2));
+
+        auto bh = make_board(
+            dmask({4, 5, 6}),
+            {{rc(0, 0), dmask({1, 2})},
+             {rc(0, 1), dmask({1, 8})},
+             {rc(3, 0), dmask({1, 7})},
+             {rc(3, 1), dmask({1, 2, 9})}});
+        CHECK(find_unique_rectangle(bh, s, &detail));
+        CHECK(detail.find("Hidden UR") != std::string::npos);
+        CHECK(s.eliminations.size() == 1 && has_elim(s, rc(3, 1), 2));
+
+        auto b6 = make_board(
+            dmask({4, 5, 6}),
+            {{rc(0, 0), dmask({1, 2})},
+             {rc(0, 3), dmask({1, 2})},
+             {rc(1, 3), dmask({1, 2})},
+             {rc(1, 6), dmask({1, 2})},
+             {rc(2, 6), dmask({1, 2})},
+             {rc(2, 0), dmask({1, 7})}});
+        CHECK(find_unique_rectangle(b6, s, &detail));
+        CHECK(detail.find("Unique Loop (6) Type 1") != std::string::npos);
+        CHECK(s.eliminations.size() == 1 && has_elim(s, rc(2, 0), 1));
+    }
+
+    // 4. Grouped X-Chain: 5-cell ER cross in Box 0
+    {
+        auto b = make_single_digit_board(
+            1,
+            {rc(0, 0), rc(0, 1), rc(0, 2), rc(1, 0), rc(2, 0),
+             rc(3, 0), rc(3, 4),
+             rc(6, 4), rc(6, 8),
+             rc(0, 8),
+             rc(0, 5), rc(1, 3), rc(1, 5), rc(1, 6), rc(2, 3), rc(2, 5), rc(2, 7),
+             rc(4, 0), rc(4, 1), rc(4, 3), rc(4, 4), rc(4, 6), rc(4, 8),
+             rc(5, 1), rc(5, 2), rc(5, 3), rc(5, 5), rc(5, 7), rc(5, 8),
+             rc(7, 1), rc(7, 2), rc(7, 3), rc(7, 4), rc(7, 5), rc(7, 6), rc(7, 7), rc(7, 8),
+             rc(8, 0), rc(8, 2), rc(8, 3), rc(8, 4), rc(8, 5), rc(8, 6), rc(8, 7), rc(8, 8)});
+        ws->reset_for_step();
+        CHECK(!find_x_chain(b, *ws, 12, s, &detail));
+        CHECK(find_grouped_x_chain(b, *ws, 12, s, &detail));
+        CHECK(s.tech == Tech::X_CHAIN && detail.find("[len=5]") != std::string::npos);
+        CHECK(has_elim(s, rc(0, 8), 1));
+    }
+
+    // 5. CNL revisit closure when t was visited at depth 1 (n0=n3 strong AND n0=n1-n2=n3-n0 ring)
+    {
+        const uint8_t c0 = rc(0, 0);
+        const uint8_t c1 = rc(1, 0);
+        const uint8_t c2 = rc(1, 4);
+        const uint8_t c3 = rc(0, 4);
+        const uint8_t c4 = rc(1, 7);
+        auto b = make_board(dmask({8, 9}));
+        for (uint8_t c : {c0, c1, c2, c3, c4}) b.cands[c] |= BIT[1];
+
+        ws->reset_for_step();
+        ws->graph = LinkGraph{};
+        for (uint8_t c : {c0, c1, c2, c3, c4}) ws->graph.cand_cells_mask[1].set(c);
+
+        const uint16_t n0 = static_cast<uint16_t>(c0 * 9 + 0);
+        const uint16_t n1 = static_cast<uint16_t>(c1 * 9 + 0);
+        const uint16_t n2 = static_cast<uint16_t>(c2 * 9 + 0);
+        const uint16_t n3 = static_cast<uint16_t>(c3 * 9 + 0);
+        const uint16_t n4 = static_cast<uint16_t>(c4 * 9 + 0);
+
+        auto add_strong = [&](uint16_t a, uint16_t bb) {
+            ws->graph.strong_all[a][ws->graph.strong_all_deg[a]++] = bb;
+            ws->graph.strong_all[bb][ws->graph.strong_all_deg[bb]++] = a;
+        };
+        auto add_weak = [&](uint16_t a, uint16_t bb) {
+            ws->graph.weak_all[a][ws->graph.weak_all_deg[a]++] = bb;
+            ws->graph.weak_all[bb][ws->graph.weak_all_deg[bb]++] = a;
+        };
+        add_strong(n0, n1);
+        add_strong(n0, n3);
+        add_strong(n2, n3);
+        add_weak(n1, n2);
+        add_weak(n3, n0);
+        add_weak(n1, n4);
+        add_weak(n2, n4);
+        for (int u = 0; u < kChainNodes; ++u) {
+            if (ws->graph.strong_all_deg[u] > 1) {
+                std::sort(
+                    ws->graph.strong_all[u].begin(),
+                    ws->graph.strong_all[u].begin() + ws->graph.strong_all_deg[u]);
+            }
+            if (ws->graph.weak_all_deg[u] > 1) {
+                std::sort(
+                    ws->graph.weak_all[u].begin(),
+                    ws->graph.weak_all[u].begin() + ws->graph.weak_all_deg[u]);
+            }
+        }
+        ws->has_graph = true;
+
+        CHECK(find_chain_on_graph(b, *ws, ChainMode::AIC, 6, s, &detail));
+        CHECK(detail.find("Continuous Loop [len=4]") != std::string::npos);
+        CHECK(s.eliminations.size() == 1 && has_elim(s, c4, 1));
+    }
+
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -1076,6 +1255,7 @@ int main() {
     if (test_tier4_chains() != 0) return 1;
     if (test_tier4_als_and_sdc() != 0) return 1;
     if (test_tier4_lazy_and_multithread() != 0) return 1;
+    if (test_audit_regressions() != 0) return 1;
     std::cout << "test_techniques: ALL PASS\n";
     return 0;
 }

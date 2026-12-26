@@ -446,6 +446,65 @@ def _chain_eliminations(
     return tuple(elims)
 
 
+_CNL_DFS_BUDGET: int = 512
+
+
+def _find_simple_ring_path(
+    s: int,
+    t: int,
+    depth: int,
+    dist_off: list[int],
+    dist_on: list[int],
+    strong_adj: tuple[tuple[int, ...], ...],
+    weak_adj: tuple[tuple[int, ...], ...],
+    eval_ring: Callable[[list[int]], tuple[tuple[int, int], ...]],
+) -> tuple[list[int], tuple[tuple[int, int], ...]] | None:
+    """Find a simple alternating path [s, ..., t] of exact odd length `depth`
+    in the BFS layer DAG whose closed loop yields non-empty eliminations."""
+    path = [0] * (depth + 1)
+    path[depth] = t
+    used = {t}
+    budget = _CNL_DFS_BUDGET
+
+    def dfs(k: int, cur: int) -> tuple[list[int], tuple[tuple[int, int], ...]] | None:
+        nonlocal budget
+        if k == 1:
+            if s in strong_adj[cur]:
+                path[0] = s
+                cand_path = path.copy()
+                elims = eval_ring(cand_path)
+                if elims:
+                    return cand_path, elims
+            return None
+
+        if budget <= 0:
+            return None
+        budget -= 1
+
+        target_layer = k - 1
+        if k & 1:
+            for u in strong_adj[cur]:
+                if dist_off[u] == target_layer and u not in used:
+                    used.add(u)
+                    path[target_layer] = u
+                    res = dfs(target_layer, u)
+                    if res is not None:
+                        return res
+                    used.remove(u)
+        else:
+            for v in weak_adj[cur]:
+                if dist_on[v] == target_layer and v not in used:
+                    used.add(v)
+                    path[target_layer] = v
+                    res = dfs(target_layer, v)
+                    if res is not None:
+                        return res
+                    used.remove(v)
+        return None
+
+    return dfs(depth, t)
+
+
 def _find_chain(
     graph: LinkGraph,
     mode: str,
@@ -489,6 +548,7 @@ def _find_chain(
     else:
         raise ValueError(f"Unknown chain mode: {mode}")
 
+    eval_ring = lambda p: _continuous_loop_eliminations(graph, mode, p)
     best_depth = max_depth + 1
     best_step: Step | None = None
 
@@ -500,12 +560,12 @@ def _find_chain(
         if limit < 1:
             break
 
-        visited_off = [False] * NUM_NODES
-        visited_on = [False] * NUM_NODES
+        dist_off = [-1] * NUM_NODES
+        dist_on = [-1] * NUM_NODES
         parent_off = [-1] * NUM_NODES
         parent_on = [-1] * NUM_NODES
 
-        visited_off[s] = True
+        dist_off[s] = 0
         frontier = [s]
         depth = 0
         found_for_s = False
@@ -514,19 +574,31 @@ def _find_chain(
             # Odd depth: strong links OFF -> ON (frontier is strictly ascending)
             depth += 1
             next_on: list[int] = []
+            cnl_revisit: list[int] = []
+            cnl_revisit_seen: set[int] = set()
+            weak_s = weak_set[s]
             for u in frontier:
                 for v in strong_adj[u]:
-                    if not visited_on[v]:
-                        visited_on[v] = True
+                    if dist_on[v] == -1:
+                        dist_on[v] = depth
                         parent_on[v] = u
                         next_on.append(v)
+                    elif (
+                        depth >= 3
+                        and v > s
+                        and v in weak_s
+                        and v not in cnl_revisit_seen
+                    ):
+                        cnl_revisit_seen.add(v)
+                        cnl_revisit.append(v)
 
-            if not next_on:
+            if not next_on and not cnl_revisit:
                 break
 
             next_on.sort()
+            endpoints = sorted(next_on + cnl_revisit) if cnl_revisit else next_on
             # Check endpoints in canonical ascending order (t == s or t > s)
-            for t in next_on:
+            for t in endpoints:
                 if t == s:
                     cs, d0 = divmod(s, 9)
                     ds = d0 + 1
@@ -542,29 +614,49 @@ def _find_chain(
                     found_for_s = True
                     break
                 if t > s:
-                    # Option A ring-aware Continuous Nice Loop upgrade
-                    if depth >= 3 and t in weak_set[s]:
-                        path = _reconstruct_path(s, t, parent_on, parent_off, depth)
-                        if len(set(path)) == len(path):
-                            ring_elims = _continuous_loop_eliminations(graph, mode, path)
-                            if ring_elims:
-                                chain_str = _format_chain_path(path, closed=True)
-                                elim_str = ", ".join(
-                                    f"{cell_name(c)}!={d}" for c, d in ring_elims
-                                )
-                                best_depth = depth
-                                best_step = Step(
-                                    tech=tech,
-                                    tier=4,
-                                    eliminations=ring_elims,
-                                    detail=(
-                                        f"Continuous Loop [len={depth + 1}] "
-                                        f"{chain_str} => {elim_str}"
-                                    ),
-                                )
-                                found_for_s = True
-                                break
-                            # Simple ring had 0 elims across all weak links (including (t, s))
+                    is_revisit = dist_on[t] != depth
+                    # Ring-aware Continuous Nice Loop upgrade (with simple-ring DAG fallback)
+                    if depth >= 3 and t in weak_s:
+                        ring_res: tuple[list[int], tuple[tuple[int, int], ...]] | None = None
+                        fast_simple_zero = False
+                        if not is_revisit:
+                            path = _reconstruct_path(s, t, parent_on, parent_off, depth)
+                            if len(set(path)) == len(path):
+                                ring_elims = eval_ring(path)
+                                if ring_elims:
+                                    ring_res = (path, ring_elims)
+                                else:
+                                    fast_simple_zero = True
+                        if ring_res is None:
+                            ring_res = _find_simple_ring_path(
+                                s,
+                                t,
+                                depth,
+                                dist_off,
+                                dist_on,
+                                strong_adj,
+                                weak_adj,
+                                eval_ring,
+                            )
+                        if ring_res is not None:
+                            ring_path, ring_elims = ring_res
+                            chain_str = _format_chain_path(ring_path, closed=True)
+                            elim_str = ", ".join(
+                                f"{cell_name(c)}!={d}" for c, d in ring_elims
+                            )
+                            best_depth = depth
+                            best_step = Step(
+                                tech=tech,
+                                tier=4,
+                                eliminations=ring_elims,
+                                detail=(
+                                    f"Continuous Loop [len={depth + 1}] "
+                                    f"{chain_str} => {elim_str}"
+                                ),
+                            )
+                            found_for_s = True
+                            break
+                        if is_revisit or fast_simple_zero:
                             continue
 
                     elims = _chain_eliminations(graph, mode, s, t)
@@ -582,7 +674,7 @@ def _find_chain(
                         found_for_s = True
                         break
 
-            if found_for_s or depth >= limit:
+            if found_for_s or not next_on or depth + 1 >= limit:
                 break
 
             # Even depth: weak links ON -> OFF (next_on is strictly ascending)
@@ -590,8 +682,8 @@ def _find_chain(
             next_off: list[int] = []
             for v in next_on:
                 for u in weak_adj[v]:
-                    if not visited_off[u]:
-                        visited_off[u] = True
+                    if dist_off[u] == -1:
+                        dist_off[u] = depth
                         parent_off[u] = v
                         next_off.append(u)
             next_off.sort()
@@ -709,6 +801,43 @@ def _build_grouped_digit_graph(
                 nodes.append(g_cells)
                 node_mask.append(gm)
                 node_peers.append(gp)
+
+    # Add 2-cell non-corner arm subsets for 5-cell cross Empty Rectangles
+    # so box strong links ([r1c1/r2c1/r3c1] = [r1c2/r1c3] and transpose) are never missed.
+    for b in range(9):
+        box_pos = [c for c in BOXES[b] if values[c] == 0 and (cands[c] & bit)]
+        if len(box_pos) != 5:
+            continue
+        for er_row_u in BOX_ROWS[b]:
+            er_row = er_row_u
+            found_er = False
+            for er_col_u in BOX_COLS[b]:
+                er_col = er_col_u - 9
+                corner = er_row * 9 + er_col
+                if values[corner] != 0 or (cands[corner] & bit) == 0:
+                    continue
+                row_arm: list[int] = []
+                col_arm: list[int] = []
+                valid_er = True
+                for c in box_pos:
+                    if c == corner:
+                        continue
+                    if (c // 9) == er_row:
+                        row_arm.append(c)
+                    elif (c % 9) == er_col:
+                        col_arm.append(c)
+                    else:
+                        valid_er = False
+                        break
+                if valid_er and len(row_arm) == 2 and len(col_arm) == 2:
+                    for g_cells in ((row_arm[0], row_arm[1]), (col_arm[0], col_arm[1])):
+                        nodes.append(g_cells)
+                        node_mask.append(CELL_BIT[g_cells[0]] | CELL_BIT[g_cells[1]])
+                        node_peers.append(PEER_MASK[g_cells[0]] & PEER_MASK[g_cells[1]])
+                    found_er = True
+                    break
+            if found_er:
+                break
 
     m = len(nodes)
     strong_sets: list[set[int]] = [set() for _ in range(m)]
@@ -831,6 +960,9 @@ def find_grouped_x_chain(board: Board, aux: Tier4Aux) -> Step | None:
         )
         weak_set = tuple(frozenset(lst) for lst in weak_adj)
         m = len(nodes)
+        eval_grouped_ring = lambda p, _d=d, _cm=cand_mask_d, _nm=node_mask, _np=node_peers: (
+            _grouped_continuous_loop_eliminations(_d, _cm, _nm, _np, p)
+        )
 
         for s in range(m):
             if not strong_adj[s]:
@@ -839,12 +971,12 @@ def find_grouped_x_chain(board: Board, aux: Tier4Aux) -> Step | None:
             if limit < 1:
                 break
 
-            visited_off = [False] * m
-            visited_on = [False] * m
+            dist_off = [-1] * m
+            dist_on = [-1] * m
             parent_off = [-1] * m
             parent_on = [-1] * m
 
-            visited_off[s] = True
+            dist_off[s] = 0
             frontier = [s]
             depth = 0
             found_for_s = False
@@ -853,45 +985,76 @@ def find_grouped_x_chain(board: Board, aux: Tier4Aux) -> Step | None:
                 # Odd depth: strong links OFF -> ON (frontier is strictly ascending)
                 depth += 1
                 next_on: list[int] = []
+                cnl_revisit: list[int] = []
+                cnl_revisit_seen: set[int] = set()
+                weak_s = weak_set[s]
                 for u in frontier:
                     for v in strong_adj[u]:
-                        if not visited_on[v]:
-                            visited_on[v] = True
+                        if dist_on[v] == -1:
+                            dist_on[v] = depth
                             parent_on[v] = u
                             next_on.append(v)
+                        elif (
+                            depth >= 3
+                            and v > s
+                            and v in weak_s
+                            and v not in cnl_revisit_seen
+                        ):
+                            cnl_revisit_seen.add(v)
+                            cnl_revisit.append(v)
 
-                if not next_on:
+                if not next_on and not cnl_revisit:
                     break
 
                 next_on.sort()
-                for t in next_on:
+                endpoints = sorted(next_on + cnl_revisit) if cnl_revisit else next_on
+                for t in endpoints:
                     if t < s:
                         continue
-                    if t > s and depth >= 3 and t in weak_set[s]:
-                        path = _reconstruct_path(s, t, parent_on, parent_off, depth)
-                        if len(set(path)) == len(path):
-                            ring_elims = _grouped_continuous_loop_eliminations(
-                                d, cand_mask_d, node_mask, node_peers, path
+                    is_revisit = dist_on[t] != depth
+                    if t > s and depth >= 3 and t in weak_s:
+                        ring_res: tuple[list[int], tuple[tuple[int, int], ...]] | None = None
+                        fast_simple_zero = False
+                        if not is_revisit:
+                            path = _reconstruct_path(s, t, parent_on, parent_off, depth)
+                            if len(set(path)) == len(path):
+                                ring_elims = eval_grouped_ring(path)
+                                if ring_elims:
+                                    ring_res = (path, ring_elims)
+                                else:
+                                    fast_simple_zero = True
+                        if ring_res is None:
+                            ring_res = _find_simple_ring_path(
+                                s,
+                                t,
+                                depth,
+                                dist_off,
+                                dist_on,
+                                strong_adj,
+                                weak_adj,
+                                eval_grouped_ring,
                             )
-                            if ring_elims:
-                                chain_str = _format_grouped_chain_path(
-                                    nodes, path, closed=True
-                                )
-                                elim_str = ", ".join(
-                                    f"{cell_name(c)}!={ed}" for c, ed in ring_elims
-                                )
-                                best_depth = depth
-                                best_step = Step(
-                                    tech=Tech.X_CHAIN,
-                                    tier=4,
-                                    eliminations=ring_elims,
-                                    detail=(
-                                        f"Grouped X-Chain Continuous Loop d={d} "
-                                        f"[len={depth + 1}] {chain_str} => {elim_str}"
-                                    ),
-                                )
-                                found_for_s = True
-                                break
+                        if ring_res is not None:
+                            ring_path, ring_elims = ring_res
+                            chain_str = _format_grouped_chain_path(
+                                nodes, ring_path, closed=True
+                            )
+                            elim_str = ", ".join(
+                                f"{cell_name(c)}!={ed}" for c, ed in ring_elims
+                            )
+                            best_depth = depth
+                            best_step = Step(
+                                tech=Tech.X_CHAIN,
+                                tier=4,
+                                eliminations=ring_elims,
+                                detail=(
+                                    f"Grouped X-Chain Continuous Loop d={d} "
+                                    f"[len={depth + 1}] {chain_str} => {elim_str}"
+                                ),
+                            )
+                            found_for_s = True
+                            break
+                        if is_revisit or fast_simple_zero:
                             continue
 
                     step = _grouped_x_chain_endpoint_step(
@@ -913,7 +1076,7 @@ def find_grouped_x_chain(board: Board, aux: Tier4Aux) -> Step | None:
                         found_for_s = True
                         break
 
-                if found_for_s or depth >= limit:
+                if found_for_s or not next_on or depth + 1 >= limit:
                     break
 
                 # Even depth: weak links ON -> OFF (next_on is strictly ascending)
@@ -921,8 +1084,8 @@ def find_grouped_x_chain(board: Board, aux: Tier4Aux) -> Step | None:
                 next_off: list[int] = []
                 for v in next_on:
                     for u in weak_adj[v]:
-                        if not visited_off[u]:
-                            visited_off[u] = True
+                        if dist_off[u] == -1:
+                            dist_off[u] = depth
                             parent_off[u] = v
                             next_off.append(u)
                 next_off.sort()

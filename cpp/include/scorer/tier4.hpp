@@ -98,11 +98,15 @@ struct Tier4Workspace {
     uint32_t visit_epoch = 0;
     std::array<uint32_t, kChainNodes> visited_off{};
     std::array<uint32_t, kChainNodes> visited_on{};
+    std::array<int8_t, kChainNodes> dist_off{};
+    std::array<int8_t, kChainNodes> dist_on{};
     std::array<int16_t, kChainNodes> parent_off{};
     std::array<int16_t, kChainNodes> parent_on{};
     SmallVec<uint16_t, kChainNodes> frontier{};
     SmallVec<uint16_t, kChainNodes> next_on{};
     SmallVec<uint16_t, kChainNodes> next_off{};
+    SmallVec<uint16_t, kChainNodes> cnl_revisit{};
+    SmallVec<uint16_t, kChainNodes> endpoints{};
 
     // Pre-reserved reusable ALS & CSR RCC adjacency vectors
     std::vector<RawAlsEntry> raw_als{};

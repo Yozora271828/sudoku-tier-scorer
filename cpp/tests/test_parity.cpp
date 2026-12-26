@@ -201,8 +201,8 @@ int main(int argc, char** argv) {
                 return 1;
             }
             // Verify exact golden_2000.meta.json histograms
-            const std::array<int, 6> exp_base = {0, 350, 558, 603, 432, 57};
-            const std::array<int, 6> exp_final = {0, 350, 450, 630, 466, 104};
+            const std::array<int, 6> exp_base = {0, 350, 558, 615, 420, 57};
+            const std::array<int, 6> exp_final = {0, 350, 450, 634, 465, 101};
             if (base_hist != exp_base || final_hist != exp_final) {
                 std::cerr << "FAIL: tier histogram mismatch against golden_2000.meta.json\n";
                 return 1;

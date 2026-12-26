@@ -211,6 +211,119 @@ void add_pair_eliminations(
     }
 }
 
+inline constexpr int kCnlDfsBudget = 512;
+
+/// Compact 768-bit node bitset (covers all 729 chain nodes and 135 grouped nodes).
+struct NodeBitset {
+    std::array<uint64_t, 12> words{};
+
+    void clear() noexcept { words.fill(0); }
+    bool test(uint16_t idx) const noexcept {
+        return ((words[idx >> 6] >> (idx & 63)) & uint64_t{1}) != 0;
+    }
+    void set(uint16_t idx) noexcept {
+        words[idx >> 6] |= (uint64_t{1} << (idx & 63));
+    }
+    void reset(uint16_t idx) noexcept {
+        words[idx >> 6] &= ~(uint64_t{1} << (idx & 63));
+    }
+};
+
+/// Deterministic ascending-order backward DFS in the BFS layer DAG to find a simple
+/// alternating path [s, ..., t] of exact odd length `depth` whose closed ring yields
+/// non-empty eliminations (bounded by kCnlDfsBudget = 512).
+template <typename StrongIterFn, typename WeakIterFn, typename EvalRingFn>
+bool find_simple_ring_path(
+    uint16_t s,
+    uint16_t t,
+    int depth,
+    uint32_t epoch,
+    const Tier4Workspace& ws,
+    StrongIterFn&& for_each_strong,
+    WeakIterFn&& for_each_weak,
+    EvalRingFn&& eval_ring,
+    SmallVec<uint16_t, 32>& out_path) noexcept {
+    std::array<uint16_t, 32> path{};
+    path[static_cast<std::size_t>(depth)] = t;
+    NodeBitset used{};
+    used.set(t);
+    int budget = kCnlDfsBudget;
+
+    auto dfs = [&](auto& self, int k, uint16_t cur) noexcept -> bool {
+        if (k == 1) {
+            bool has_s = false;
+            for_each_strong(cur, [&](uint16_t u) noexcept {
+                if (u == s) has_s = true;
+            });
+            if (has_s) {
+                path[0] = s;
+                out_path.clear();
+                for (int i = 0; i <= depth; ++i) {
+                    out_path.push_back(path[static_cast<std::size_t>(i)]);
+                }
+                if (eval_ring(out_path)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if (budget <= 0) return false;
+        --budget;
+
+        const int target_layer = k - 1;
+        bool found = false;
+        if ((k & 1) != 0) {
+            for_each_strong(cur, [&](uint16_t u) noexcept {
+                if (found) return;
+                if (ws.visited_off[u] == epoch && ws.dist_off[u] == target_layer && !used.test(u)) {
+                    used.set(u);
+                    path[static_cast<std::size_t>(target_layer)] = u;
+                    if (self(self, target_layer, u)) {
+                        found = true;
+                        return;
+                    }
+                    used.reset(u);
+                }
+            });
+        } else {
+            for_each_weak(cur, [&](uint16_t v) noexcept {
+                if (found) return;
+                if (ws.visited_on[v] == epoch && ws.dist_on[v] == target_layer && !used.test(v)) {
+                    used.set(v);
+                    path[static_cast<std::size_t>(target_layer)] = v;
+                    if (self(self, target_layer, v)) {
+                        found = true;
+                        return;
+                    }
+                    used.reset(v);
+                }
+            });
+        }
+        return found;
+    };
+
+    return dfs(dfs, depth, t);
+}
+
+void merge_sorted_unique(
+    const SmallVec<uint16_t, kChainNodes>& a,
+    const SmallVec<uint16_t, kChainNodes>& b,
+    SmallVec<uint16_t, kChainNodes>& dst) noexcept {
+    dst.clear();
+    std::size_t ia = 0;
+    std::size_t ib = 0;
+    while (ia < a.size() && ib < b.size()) {
+        if (a[ia] < b[ib]) {
+            dst.push_back(a[ia++]);
+        } else {
+            dst.push_back(b[ib++]);
+        }
+    }
+    while (ia < a.size()) dst.push_back(a[ia++]);
+    while (ib < b.size()) dst.push_back(b[ib++]);
+}
+
 void compute_continuous_loop_elims(
     const Board& board,
     const LinkGraph& graph,
@@ -636,6 +749,60 @@ void build_grouped_digit_graph(
         }
     }
 
+    // 3. Add 2-cell non-corner arm subsets for 5-cell cross Empty Rectangles
+    // so box strong links ([r1c1/r2c1/r3c1] = [r1c2/r1c3] and transpose) are never missed.
+    for (int b = 0; b < 9; ++b) {
+        std::array<uint8_t, 9> box_pos{};
+        int n_bp = 0;
+        for (uint8_t c : BOXES[b]) {
+            if (board.values[c] == 0 && (board.cands[c] & bit) != 0) {
+                box_pos[n_bp++] = c;
+            }
+        }
+        if (n_bp != 5) continue;
+        bool found_er = false;
+        for (uint8_t er_row : BOX_ROWS[b]) {
+            for (uint8_t er_col_u : BOX_COLS[b]) {
+                const uint8_t er_col = static_cast<uint8_t>(er_col_u - 9);
+                const uint8_t corner = static_cast<uint8_t>(er_row * 9 + er_col);
+                if (board.values[corner] != 0 || (board.cands[corner] & bit) == 0) continue;
+                std::array<uint8_t, 2> row_arm{};
+                int n_ra = 0;
+                std::array<uint8_t, 2> col_arm{};
+                int n_ca = 0;
+                bool valid_er = true;
+                for (int i = 0; i < n_bp; ++i) {
+                    const uint8_t c = box_pos[i];
+                    if (c == corner) continue;
+                    if (ROW[c] == er_row) {
+                        if (n_ra < 2) row_arm[n_ra] = c;
+                        ++n_ra;
+                    } else if (COL[c] == er_col) {
+                        if (n_ca < 2) col_arm[n_ca] = c;
+                        ++n_ca;
+                    } else {
+                        valid_er = false;
+                        break;
+                    }
+                }
+                if (valid_er && n_ra == 2 && n_ca == 2) {
+                    const std::array<std::array<uint8_t, 2>, 2> arms = {row_arm, col_arm};
+                    for (const auto& arm : arms) {
+                        assert(m < kMaxGroupedNodes);
+                        out.node_cells[m] = {arm[0], arm[1], 0};
+                        out.node_size[m] = 2;
+                        out.node_mask[m] = CELL_BIT[arm[0]] | CELL_BIT[arm[1]];
+                        out.node_peers[m] = PEER_MASK[arm[0]] & PEER_MASK[arm[1]];
+                        ++m;
+                    }
+                    found_er = true;
+                    break;
+                }
+            }
+            if (found_er) break;
+        }
+    }
+
     out.num_nodes = m;
     for (int i = 0; i < m; ++i) {
         out.strong_deg[i] = 0;
@@ -747,6 +914,44 @@ bool find_chain_on_graph(
 
     ElimBuffer elim_buf{};
     SmallVec<uint16_t, 32> path_scratch{};
+    NodeBitset revisit_seen{};
+
+    auto for_each_strong_node = [&](uint16_t u, auto&& fn) noexcept {
+        const uint16_t* nbrs = nullptr;
+        uint8_t deg = 0;
+        if (mode == ChainMode::X_CHAIN) {
+            nbrs = g.strong_unit[u].data();
+            deg = g.strong_unit_deg[u];
+        } else if (mode == ChainMode::XY_CHAIN) {
+            nbrs = g.strong_cell[u].data();
+            deg = g.strong_cell_deg[u];
+        } else {
+            nbrs = g.strong_all[u].data();
+            deg = g.strong_all_deg[u];
+        }
+        for (uint8_t k = 0; k < deg; ++k) fn(nbrs[k]);
+    };
+
+    auto for_each_weak_node = [&](uint16_t u, auto&& fn) noexcept {
+        const uint16_t* nbrs = nullptr;
+        uint8_t deg = 0;
+        if (mode == ChainMode::X_CHAIN) {
+            nbrs = g.weak_peer[u].data();
+            deg = g.weak_peer_deg[u];
+        } else if (mode == ChainMode::XY_CHAIN) {
+            nbrs = g.weak_biv[u].data();
+            deg = g.weak_biv_deg[u];
+        } else {
+            nbrs = g.weak_all[u].data();
+            deg = g.weak_all_deg[u];
+        }
+        for (uint8_t k = 0; k < deg; ++k) fn(nbrs[k]);
+    };
+
+    auto eval_chain_ring = [&](const SmallVec<uint16_t, 32>& cand_path) noexcept -> bool {
+        compute_continuous_loop_elims(board, g, mode, cand_path, elim_buf);
+        return elim_buf.any();
+    };
 
     for (std::size_t si = 0; si < start_nodes.size(); ++si) {
         const uint16_t s = start_nodes[si];
@@ -757,6 +962,7 @@ bool find_chain_on_graph(
 
         const uint32_t epoch = ws.next_epoch();
         ws.visited_off[s] = epoch;
+        ws.dist_off[s] = 0;
         ws.frontier.clear();
         ws.frontier.push_back(s);
 
@@ -767,6 +973,8 @@ bool find_chain_on_graph(
             // Odd depth: strong links OFF -> ON (frontier is strictly ascending)
             ++depth;
             ws.next_on.clear();
+            ws.cnl_revisit.clear();
+            if (depth >= 3) revisit_seen.clear();
             for (std::size_t fi = 0; fi < ws.frontier.size(); ++fi) {
                 const uint16_t u = ws.frontier[fi];
                 const uint16_t* nbrs = nullptr;
@@ -785,18 +993,34 @@ bool find_chain_on_graph(
                     const uint16_t v = nbrs[k];
                     if (ws.visited_on[v] != epoch) {
                         ws.visited_on[v] = epoch;
+                        ws.dist_on[v] = static_cast<int8_t>(depth);
                         ws.parent_on[v] = static_cast<int16_t>(u);
                         ws.next_on.push_back(v);
+                    } else if (
+                        depth >= 3 &&
+                        v > s &&
+                        is_weak_link_geom(g, mode, s, v) &&
+                        !revisit_seen.test(v)) {
+                        revisit_seen.set(v);
+                        ws.cnl_revisit.push_back(v);
                     }
                 }
             }
 
-            if (ws.next_on.empty()) break;
+            if (ws.next_on.empty() && ws.cnl_revisit.empty()) break;
             std::sort(ws.next_on.begin(), ws.next_on.end());
 
+            const SmallVec<uint16_t, kChainNodes>* ep_ptr = &ws.next_on;
+            if (!ws.cnl_revisit.empty()) {
+                std::sort(ws.cnl_revisit.begin(), ws.cnl_revisit.end());
+                merge_sorted_unique(ws.next_on, ws.cnl_revisit, ws.endpoints);
+                ep_ptr = &ws.endpoints;
+            }
+            const auto& endpoints = *ep_ptr;
+
             // Check endpoints in canonical ascending order (t == s or t > s)
-            for (std::size_t ti = 0; ti < ws.next_on.size(); ++ti) {
-                const uint16_t t = ws.next_on[ti];
+            for (std::size_t ti = 0; ti < endpoints.size(); ++ti) {
+                const uint16_t t = endpoints[ti];
                 if (t == s) {
                     const uint8_t cs = static_cast<uint8_t>(s / 9);
                     const uint8_t ds = static_cast<uint8_t>((s % 9) + 1);
@@ -814,26 +1038,49 @@ bool find_chain_on_graph(
                     break;
                 }
                 if (t > s) {
-                    // Option A ring-aware Continuous Nice Loop upgrade
+                    const bool is_revisit = (ws.dist_on[t] != depth);
+                    // Ring-aware Continuous Nice Loop upgrade (with simple-ring DAG fallback)
                     if (depth >= 3 && is_weak_link_geom(g, mode, s, t)) {
-                        reconstruct_path(t, ws.parent_on, ws.parent_off, depth, path_scratch);
-                        if (is_simple_path(path_scratch)) {
-                            compute_continuous_loop_elims(board, g, mode, path_scratch, elim_buf);
-                            if (elim_buf.any()) {
-                                best_depth = depth;
-                                has_best = true;
-                                best_is_self = false;
-                                best_is_closed = true;
-                                best_s = s;
-                                best_step.reset(tech, 4);
-                                elim_buf.flush(best_step);
-                                if (detail != nullptr) {
-                                    best_path = path_scratch;
+                        bool ring_found = false;
+                        bool fast_simple_zero = false;
+                        if (!is_revisit) {
+                            reconstruct_path(t, ws.parent_on, ws.parent_off, depth, path_scratch);
+                            if (is_simple_path(path_scratch)) {
+                                compute_continuous_loop_elims(board, g, mode, path_scratch, elim_buf);
+                                if (elim_buf.any()) {
+                                    ring_found = true;
+                                } else {
+                                    fast_simple_zero = true;
                                 }
-                                found_for_s = true;
-                                break;
                             }
-                            // Simple ring had 0 elims across all weak links (including (t, s))
+                        }
+                        if (!ring_found) {
+                            ring_found = find_simple_ring_path(
+                                s,
+                                t,
+                                depth,
+                                epoch,
+                                ws,
+                                for_each_strong_node,
+                                for_each_weak_node,
+                                eval_chain_ring,
+                                path_scratch);
+                        }
+                        if (ring_found) {
+                            best_depth = depth;
+                            has_best = true;
+                            best_is_self = false;
+                            best_is_closed = true;
+                            best_s = s;
+                            best_step.reset(tech, 4);
+                            elim_buf.flush(best_step);
+                            if (detail != nullptr) {
+                                best_path = path_scratch;
+                            }
+                            found_for_s = true;
+                            break;
+                        }
+                        if (is_revisit || fast_simple_zero) {
                             continue;
                         }
                     }
@@ -858,7 +1105,7 @@ bool find_chain_on_graph(
                 }
             }
 
-            if (found_for_s || depth >= limit) break;
+            if (found_for_s || ws.next_on.empty() || depth + 1 >= limit) break;
 
             // Even depth: weak links ON -> OFF (next_on is strictly ascending)
             ++depth;
@@ -881,6 +1128,7 @@ bool find_chain_on_graph(
                     const uint16_t u = nbrs[k];
                     if (ws.visited_off[u] != epoch) {
                         ws.visited_off[u] = epoch;
+                        ws.dist_off[u] = static_cast<int8_t>(depth);
                         ws.parent_off[u] = static_cast<int16_t>(v);
                         ws.next_off.push_back(u);
                     }
@@ -956,7 +1204,18 @@ bool find_grouped_x_chain(
     std::string best_detail;
 
     SmallVec<uint16_t, 32> path_scratch{};
+    NodeBitset revisit_seen{};
     GroupedDigitGraph& g = ws.grouped;
+
+    auto for_each_grouped_strong = [&](uint16_t u, auto&& fn) noexcept {
+        const uint8_t deg = g.strong_deg[u];
+        for (uint8_t k = 0; k < deg; ++k) fn(static_cast<uint16_t>(g.strong_adj[u][k]));
+    };
+
+    auto for_each_grouped_weak = [&](uint16_t u, auto&& fn) noexcept {
+        const uint8_t deg = g.weak_deg[u];
+        for (uint8_t k = 0; k < deg; ++k) fn(static_cast<uint16_t>(g.weak_adj[u][k]));
+    };
 
     for (uint8_t d = 1; d <= 9; ++d) {
         // Zero-side-effect speedup: no strictly shorter odd chain than depth 1 is possible
@@ -966,6 +1225,20 @@ bool find_grouped_x_chain(
 
         build_grouped_digit_graph(board, d, cand_mask_d, g);
         const int m = g.num_nodes;
+        CellMask ring_target = CellMask::empty();
+
+        auto eval_grouped_ring = [&](const SmallVec<uint16_t, 32>& cand_path) noexcept -> bool {
+            CellMask target = CellMask::empty();
+            const std::size_t np = cand_path.size();
+            for (std::size_t idx = 1; idx < np; idx += 2) {
+                const uint8_t a = static_cast<uint8_t>(cand_path[idx]);
+                const uint8_t b = static_cast<uint8_t>(cand_path[(idx + 1) % np]);
+                target |= g.node_peers[a] & g.node_peers[b] &
+                          ~(g.node_mask[a] | g.node_mask[b]) & cand_mask_d;
+            }
+            ring_target = target;
+            return target.any();
+        };
 
         for (int s = 0; s < m; ++s) {
             if (g.strong_deg[s] == 0) continue;
@@ -976,8 +1249,12 @@ bool find_grouped_x_chain(
 
             const uint32_t epoch = ws.next_epoch();
             ws.visited_off[static_cast<std::size_t>(s)] = epoch;
+            ws.dist_off[static_cast<std::size_t>(s)] = 0;
             ws.frontier.clear();
             ws.frontier.push_back(static_cast<uint16_t>(s));
+
+            const CellMask ms = g.node_mask[s];
+            const CellMask ps = g.node_peers[s];
 
             int depth = 0;
             bool found_for_s = false;
@@ -986,6 +1263,8 @@ bool find_grouped_x_chain(
                 // Odd depth: strong links OFF -> ON
                 ++depth;
                 ws.next_on.clear();
+                ws.cnl_revisit.clear();
+                if (depth >= 3) revisit_seen.clear();
                 for (std::size_t fi = 0; fi < ws.frontier.size(); ++fi) {
                     const uint8_t u = static_cast<uint8_t>(ws.frontier[fi]);
                     const uint8_t deg = g.strong_deg[u];
@@ -993,54 +1272,83 @@ bool find_grouped_x_chain(
                         const uint8_t v = g.strong_adj[u][k];
                         if (ws.visited_on[v] != epoch) {
                             ws.visited_on[v] = epoch;
+                            ws.dist_on[v] = static_cast<int8_t>(depth);
                             ws.parent_on[v] = static_cast<int16_t>(u);
                             ws.next_on.push_back(v);
+                        } else if (depth >= 3 && static_cast<int>(v) > s && !revisit_seen.test(v)) {
+                            const CellMask mv = g.node_mask[v];
+                            if ((ms & mv).none() && ((mv & ps) == mv)) {
+                                revisit_seen.set(v);
+                                ws.cnl_revisit.push_back(v);
+                            }
                         }
                     }
                 }
 
-                if (ws.next_on.empty()) break;
+                if (ws.next_on.empty() && ws.cnl_revisit.empty()) break;
                 std::sort(ws.next_on.begin(), ws.next_on.end());
 
-                for (std::size_t ti = 0; ti < ws.next_on.size(); ++ti) {
-                    const int t = static_cast<int>(ws.next_on[ti]);
+                const SmallVec<uint16_t, kChainNodes>* ep_ptr = &ws.next_on;
+                if (!ws.cnl_revisit.empty()) {
+                    std::sort(ws.cnl_revisit.begin(), ws.cnl_revisit.end());
+                    merge_sorted_unique(ws.next_on, ws.cnl_revisit, ws.endpoints);
+                    ep_ptr = &ws.endpoints;
+                }
+                const auto& endpoints = *ep_ptr;
+
+                for (std::size_t ti = 0; ti < endpoints.size(); ++ti) {
+                    const int t = static_cast<int>(endpoints[ti]);
                     if (t < s) continue;
 
-                    // Option A ring-aware Continuous Nice Loop upgrade
+                    const bool is_revisit = (ws.dist_on[static_cast<std::size_t>(t)] != depth);
+                    // Ring-aware Continuous Nice Loop upgrade (with simple-ring DAG fallback)
                     if (t > s && depth >= 3) {
-                        const CellMask ms = g.node_mask[s];
                         const CellMask mt = g.node_mask[t];
-                        const bool is_weak = (ms & mt).none() && ((mt & g.node_peers[s]) == mt);
+                        const bool is_weak = (ms & mt).none() && ((mt & ps) == mt);
                         if (is_weak) {
-                            reconstruct_path(
-                                static_cast<uint16_t>(t), ws.parent_on, ws.parent_off, depth, path_scratch);
-                            if (is_simple_path(path_scratch)) {
-                                CellMask target = CellMask::empty();
-                                const std::size_t np = path_scratch.size();
-                                for (std::size_t idx = 1; idx < np; idx += 2) {
-                                    const uint8_t a = static_cast<uint8_t>(path_scratch[idx]);
-                                    const uint8_t b = static_cast<uint8_t>(path_scratch[(idx + 1) % np]);
-                                    target |= g.node_peers[a] & g.node_peers[b] &
-                                              ~(g.node_mask[a] | g.node_mask[b]) & cand_mask_d;
-                                }
-                                if (target.any()) {
-                                    best_depth = depth;
-                                    has_best = true;
-                                    best_step.reset(Tech::X_CHAIN, 4);
-                                    target.for_each([&](uint8_t c) {
-                                        best_step.eliminations.push_back(CellDigit{c, d});
-                                    });
-                                    if (detail != nullptr) {
-                                        best_detail =
-                                            "Grouped X-Chain Continuous Loop d=" + std::to_string(d) +
-                                            " [len=" + std::to_string(depth + 1) + "] " +
-                                            format_grouped_chain_path(g, path_scratch, true) +
-                                            " => " + format_elims(best_step);
+                            bool ring_found = false;
+                            bool fast_simple_zero = false;
+                            if (!is_revisit) {
+                                reconstruct_path(
+                                    static_cast<uint16_t>(t), ws.parent_on, ws.parent_off, depth, path_scratch);
+                                if (is_simple_path(path_scratch)) {
+                                    if (eval_grouped_ring(path_scratch)) {
+                                        ring_found = true;
+                                    } else {
+                                        fast_simple_zero = true;
                                     }
-                                    found_for_s = true;
-                                    break;
                                 }
-                                // Simple ring had 0 elims across all weak links
+                            }
+                            if (!ring_found) {
+                                ring_found = find_simple_ring_path(
+                                    static_cast<uint16_t>(s),
+                                    static_cast<uint16_t>(t),
+                                    depth,
+                                    epoch,
+                                    ws,
+                                    for_each_grouped_strong,
+                                    for_each_grouped_weak,
+                                    eval_grouped_ring,
+                                    path_scratch);
+                            }
+                            if (ring_found) {
+                                best_depth = depth;
+                                has_best = true;
+                                best_step.reset(Tech::X_CHAIN, 4);
+                                ring_target.for_each([&](uint8_t c) {
+                                    best_step.eliminations.push_back(CellDigit{c, d});
+                                });
+                                if (detail != nullptr) {
+                                    best_detail =
+                                        "Grouped X-Chain Continuous Loop d=" + std::to_string(d) +
+                                        " [len=" + std::to_string(depth + 1) + "] " +
+                                        format_grouped_chain_path(g, path_scratch, true) +
+                                        " => " + format_elims(best_step);
+                                }
+                                found_for_s = true;
+                                break;
+                            }
+                            if (is_revisit || fast_simple_zero) {
                                 continue;
                             }
                         }
@@ -1113,7 +1421,7 @@ bool find_grouped_x_chain(
                     }
                 }
 
-                if (found_for_s || depth >= limit) break;
+                if (found_for_s || ws.next_on.empty() || depth + 1 >= limit) break;
 
                 // Even depth: weak links ON -> OFF
                 ++depth;
@@ -1125,6 +1433,7 @@ bool find_grouped_x_chain(
                         const uint8_t u = g.weak_adj[v][k];
                         if (ws.visited_off[u] != epoch) {
                             ws.visited_off[u] = epoch;
+                            ws.dist_off[u] = static_cast<int8_t>(depth);
                             ws.parent_off[u] = static_cast<int16_t>(v);
                             ws.next_off.push_back(u);
                         }

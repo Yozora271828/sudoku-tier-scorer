@@ -547,8 +547,8 @@ def find_empty_rectangle(board: Board) -> Step | None:
 
                     # All occurrences of d in box b must lie on er_row U er_col,
                     # with at least one cell strictly on each arm (not a pointing line).
-                    has_row_arm = False
-                    has_col_arm = False
+                    row_arm: list[int] = []
+                    col_arm: list[int] = []
                     valid_er = True
                     for cell in box_pos:
                         on_r = ROW[cell] == er_row
@@ -557,10 +557,10 @@ def find_empty_rectangle(board: Board) -> Step | None:
                             valid_er = False
                             break
                         if on_r and not on_c:
-                            has_row_arm = True
+                            row_arm.append(cell)
                         elif on_c and not on_r:
-                            has_col_arm = True
-                    if not (valid_er and has_row_arm and has_col_arm):
+                            col_arm.append(cell)
+                    if not (valid_er and row_arm and col_arm):
                         continue
 
                     # Row conjugate pairs outside box b
@@ -571,21 +571,39 @@ def find_empty_rectangle(board: Board) -> Step | None:
                             if COL[p_in] != er_col:
                                 continue
                             target = er_row * 9 + COL[p_out]
-                            if (
-                                BOX[target] != b
-                                and values[target] == 0
-                                and (cands[target] & bit)
-                            ):
-                                return Step(
-                                    tech=Tech.EMPTY_RECTANGLE,
-                                    tier=3,
-                                    eliminations=((target, d),),
-                                    detail=(
-                                        f"Empty Rectangle d={d} b{b + 1} "
-                                        f"(r{er_row + 1},c{er_col + 1}) + "
-                                        f"r{pr + 1} ({cell_name(p0)},{cell_name(p1)})"
-                                    ),
+                            if BOX[target] != b:
+                                if values[target] == 0 and (cands[target] & bit):
+                                    return Step(
+                                        tech=Tech.EMPTY_RECTANGLE,
+                                        tier=3,
+                                        eliminations=((target, d),),
+                                        detail=(
+                                            f"Empty Rectangle d={d} b{b + 1} "
+                                            f"(r{er_row + 1},c{er_col + 1}) + "
+                                            f"r{pr + 1} ({cell_name(p0)},{cell_name(p1)})"
+                                        ),
+                                    )
+                            elif len(row_arm) == 1 and target == row_arm[0]:
+                                arm_cell = row_arm[0]
+                                elims = tuple(
+                                    (c, d)
+                                    for c in COLS[COL[p_out]]
+                                    if c != arm_cell
+                                    and c != p_out
+                                    and values[c] == 0
+                                    and (cands[c] & bit)
                                 )
+                                if elims:
+                                    return Step(
+                                        tech=Tech.EMPTY_RECTANGLE,
+                                        tier=3,
+                                        eliminations=elims,
+                                        detail=(
+                                            f"Empty Rectangle d={d} b{b + 1} "
+                                            f"(r{er_row + 1},c{er_col + 1}) + "
+                                            f"r{pr + 1} ({cell_name(p0)},{cell_name(p1)})"
+                                        ),
+                                    )
 
                     # Col conjugate pairs outside box b
                     for pc, p0, p1 in col_pairs:
@@ -595,21 +613,39 @@ def find_empty_rectangle(board: Board) -> Step | None:
                             if ROW[p_in] != er_row:
                                 continue
                             target = ROW[p_out] * 9 + er_col
-                            if (
-                                BOX[target] != b
-                                and values[target] == 0
-                                and (cands[target] & bit)
-                            ):
-                                return Step(
-                                    tech=Tech.EMPTY_RECTANGLE,
-                                    tier=3,
-                                    eliminations=((target, d),),
-                                    detail=(
-                                        f"Empty Rectangle d={d} b{b + 1} "
-                                        f"(r{er_row + 1},c{er_col + 1}) + "
-                                        f"c{pc + 1} ({cell_name(p0)},{cell_name(p1)})"
-                                    ),
+                            if BOX[target] != b:
+                                if values[target] == 0 and (cands[target] & bit):
+                                    return Step(
+                                        tech=Tech.EMPTY_RECTANGLE,
+                                        tier=3,
+                                        eliminations=((target, d),),
+                                        detail=(
+                                            f"Empty Rectangle d={d} b{b + 1} "
+                                            f"(r{er_row + 1},c{er_col + 1}) + "
+                                            f"c{pc + 1} ({cell_name(p0)},{cell_name(p1)})"
+                                        ),
+                                    )
+                            elif len(col_arm) == 1 and target == col_arm[0]:
+                                arm_cell = col_arm[0]
+                                elims = tuple(
+                                    (c, d)
+                                    for c in ROWS[ROW[p_out]]
+                                    if c != arm_cell
+                                    and c != p_out
+                                    and values[c] == 0
+                                    and (cands[c] & bit)
                                 )
+                                if elims:
+                                    return Step(
+                                        tech=Tech.EMPTY_RECTANGLE,
+                                        tier=3,
+                                        eliminations=elims,
+                                        detail=(
+                                            f"Empty Rectangle d={d} b{b + 1} "
+                                            f"(r{er_row + 1},c{er_col + 1}) + "
+                                            f"c{pc + 1} ({cell_name(p0)},{cell_name(p1)})"
+                                        ),
+                                    )
 
     return None
 
@@ -836,7 +872,42 @@ def find_wxyz_wing(board: Board) -> Step | None:
                             non_res_d = d
                             z_mask = d_cells
 
-                    if non_res_d <= 0:
+                    if non_res_d < 0:
+                        continue
+
+                    quad_mask = p_bit | b1 | b2 | CELL_BIT[w3]
+                    if non_res_d == 0:
+                        # Locked (Type-0) WXYZ-Wing: all 4 digits restricted, but exclude
+                        # single-unit Naked Quads (handled by find_naked_quad).
+                        if (
+                            ROW[pivot] == ROW[w1] == ROW[w2] == ROW[w3]
+                            or COL[pivot] == COL[w1] == COL[w2] == COL[w3]
+                            or BOX[pivot] == BOX[w1] == BOX[w2] == BOX[w3]
+                        ):
+                            continue
+                        locked_elims: list[tuple[int, int]] = []
+                        for d in DIGITS_OF[u_mask]:
+                            d_bit = BIT[d]
+                            target_mask = ALL_CELLS_MASK
+                            for c in quad:
+                                if cands[c] & d_bit:
+                                    target_mask &= PEER_MASK[c]
+                            target_mask &= ~quad_mask
+                            if target_mask:
+                                for t in _iter_cells_in_mask(target_mask):
+                                    if values[t] == 0 and (cands[t] & d_bit):
+                                        locked_elims.append((t, d))
+                        if locked_elims:
+                            locked_elims.sort()
+                            return Step(
+                                tech=Tech.XYZ_WING,
+                                tier=3,
+                                eliminations=tuple(locked_elims),
+                                detail=(
+                                    f"Locked WXYZ-Wing pivot {cell_name(pivot)} "
+                                    f"wings {cell_name(w1)},{cell_name(w2)},{cell_name(w3)}"
+                                ),
+                            )
                         continue
 
                     z = non_res_d
@@ -845,7 +916,7 @@ def find_wxyz_wing(board: Board) -> Step | None:
                     for c in quad:
                         if z_mask & CELL_BIT[c]:
                             target_mask &= PEER_MASK[c]
-                    target_mask &= ~(p_bit | b1 | b2 | CELL_BIT[w3])
+                    target_mask &= ~quad_mask
                     if not target_mask:
                         continue
 
@@ -873,50 +944,95 @@ def find_wxyz_wing(board: Board) -> Step | None:
 # ---------------------------------------------------------------------------
 
 
-def _find_ur_type1(board: Board) -> Step | None:
+def _unit_placed_masks(values: list[int]) -> list[int]:
+    """Return 9-bit placed-digit bitmask for each of the 27 units."""
+    placed = [0] * 27
+    for u in range(27):
+        m = 0
+        for c in UNITS[u]:
+            v = values[c]
+            if v != 0:
+                m |= BIT[v]
+        placed[u] = m
+    return placed
+
+
+def _rect_pair_candidates(
+    rect: tuple[int, int, int, int],
+    cands: list[int],
+    unit_placed: list[int],
+) -> list[tuple[int, int, int]]:
+    """Return sorted (a, b, pair_mask) backed by >=1 bivalue floor in rect whose
+    digits {a, b} are not placed in any of the rectangle's 6 units."""
+    q0, q1, q2, q3 = rect
+    seen_masks: set[int] = set()
+    for q in rect:
+        m = cands[q]
+        if POPCOUNT[m] == 2:
+            seen_masks.add(m)
+    if not seen_masks:
+        return []
+    rect_placed = (
+        unit_placed[ROW[q0]]
+        | unit_placed[ROW[q2]]
+        | unit_placed[9 + COL[q0]]
+        | unit_placed[9 + COL[q1]]
+        | unit_placed[18 + BOX[q0]]
+        | unit_placed[18 + BOX[q3]]
+    )
+    out: list[tuple[int, int, int]] = []
+    for pair_mask in seen_masks:
+        if rect_placed & pair_mask:
+            continue
+        a, b = DIGITS_OF[pair_mask]
+        out.append((a, b, pair_mask))
+    out.sort()
+    return out
+
+
+def _find_ur_type1(board: Board, unit_placed: list[int] | None = None) -> Step | None:
     values = board.values
     cands = board.cands
+    placed = unit_placed if unit_placed is not None else _unit_placed_masks(values)
     for rect in UR_RECTS:
         q0, q1, q2, q3 = rect
         if values[q0] or values[q1] or values[q2] or values[q3]:
             continue
-        common = cands[q0] & cands[q1] & cands[q2] & cands[q3]
-        if POPCOUNT[common] < 2:
-            continue
-        for a, b in combinations(DIGITS_OF[common], 2):
-            pair_mask = BIT[a] | BIT[b]
+        for a, b, pair_mask in _rect_pair_candidates(rect, cands, placed):
             roof = [q for q in rect if cands[q] != pair_mask]
             if len(roof) == 1:
                 r = roof[0]
-                return Step(
-                    tech=Tech.UNIQUE_RECTANGLE,
-                    tier=3,
-                    eliminations=((r, a), (r, b)),
-                    detail=(
-                        f"UR Type 1 {{{a},{b}}} "
-                        f"({','.join(cell_name(q) for q in rect)}) roof {cell_name(r)}"
-                    ),
-                )
+                hit = cands[r] & pair_mask
+                if hit:
+                    elims = tuple((r, d) for d in DIGITS_OF[hit])
+                    return Step(
+                        tech=Tech.UNIQUE_RECTANGLE,
+                        tier=3,
+                        eliminations=elims,
+                        detail=(
+                            f"UR Type 1 {{{a},{b}}} "
+                            f"({','.join(cell_name(q) for q in rect)}) roof {cell_name(r)}"
+                        ),
+                    )
     return None
 
 
-def _find_ur_type2(board: Board) -> Step | None:
+def _find_ur_type2(board: Board, unit_placed: list[int] | None = None) -> Step | None:
     values = board.values
     cands = board.cands
+    placed = unit_placed if unit_placed is not None else _unit_placed_masks(values)
     for rect in UR_RECTS:
         q0, q1, q2, q3 = rect
         if values[q0] or values[q1] or values[q2] or values[q3]:
             continue
-        common = cands[q0] & cands[q1] & cands[q2] & cands[q3]
-        if POPCOUNT[common] < 2:
-            continue
-        for a, b in combinations(DIGITS_OF[common], 2):
-            pair_mask = BIT[a] | BIT[b]
+        for a, b, pair_mask in _rect_pair_candidates(rect, cands, placed):
             roof = [q for q in rect if cands[q] != pair_mask]
             if len(roof) != 2:
                 continue
             r_a, r_b = roof
             if r_b not in PEER_SET[r_a]:
+                continue
+            if (cands[r_a] & pair_mask) == 0 or (cands[r_b] & pair_mask) == 0:
                 continue
             extra_a = cands[r_a] & (ALL ^ pair_mask)
             extra_b = cands[r_b] & (ALL ^ pair_mask)
@@ -940,24 +1056,23 @@ def _find_ur_type2(board: Board) -> Step | None:
     return None
 
 
-def _find_ur_type3(board: Board) -> Step | None:
+def _find_ur_type3(board: Board, unit_placed: list[int] | None = None) -> Step | None:
     """UR Type 3 (Naked Pair/Triple/Quad roof subset) over shared units in canonical order (0..26)."""
     values = board.values
     cands = board.cands
+    placed = unit_placed if unit_placed is not None else _unit_placed_masks(values)
     for rect in UR_RECTS:
         q0, q1, q2, q3 = rect
         if values[q0] or values[q1] or values[q2] or values[q3]:
             continue
-        common = cands[q0] & cands[q1] & cands[q2] & cands[q3]
-        if POPCOUNT[common] < 2:
-            continue
-        for a, b in combinations(DIGITS_OF[common], 2):
-            pair_mask = BIT[a] | BIT[b]
+        for a, b, pair_mask in _rect_pair_candidates(rect, cands, placed):
             roof = [q for q in rect if cands[q] != pair_mask]
             if len(roof) != 2:
                 continue
             r_a, r_b = roof  # r_a < r_b (rect is strictly ascending)
             if r_b not in PEER_SET[r_a]:
+                continue
+            if (cands[r_a] & pair_mask) == 0 or (cands[r_b] & pair_mask) == 0:
                 continue
             union_extra = (cands[r_a] | cands[r_b]) & (ALL ^ pair_mask)
             n_extra = POPCOUNT[union_extra]
@@ -1017,24 +1132,23 @@ def _find_ur_type3(board: Board) -> Step | None:
     return None
 
 
-def _find_ur_type4(board: Board) -> Step | None:
+def _find_ur_type4(board: Board, unit_placed: list[int] | None = None) -> Step | None:
     """UR Type 4 scanning shared units of {rA, rB} in ascending canonical order (0..26)."""
     values = board.values
     cands = board.cands
+    placed = unit_placed if unit_placed is not None else _unit_placed_masks(values)
     for rect in UR_RECTS:
         q0, q1, q2, q3 = rect
         if values[q0] or values[q1] or values[q2] or values[q3]:
             continue
-        common = cands[q0] & cands[q1] & cands[q2] & cands[q3]
-        if POPCOUNT[common] < 2:
-            continue
-        for a, b in combinations(DIGITS_OF[common], 2):
-            pair_mask = BIT[a] | BIT[b]
+        for a, b, pair_mask in _rect_pair_candidates(rect, cands, placed):
             roof = [q for q in rect if cands[q] != pair_mask]
             if len(roof) != 2:
                 continue
             r_a, r_b = roof  # r_a < r_b (rect is strictly ascending)
             if r_b not in PEER_SET[r_a]:
+                continue
+            if (cands[r_a] & pair_mask) == 0 or (cands[r_b] & pair_mask) == 0:
                 continue
             # CELL_UNITS[c] is (row_u, 9+col_u, 18+box_u), strictly ascending 0..26
             shared_units = [u for u in CELL_UNITS[r_a] if u in CELL_UNITS[r_b]]
@@ -1042,6 +1156,14 @@ def _find_ur_type4(board: Board) -> Step | None:
                 unit = UNITS[u]
                 for strong_d, elim_d in ((a, b), (b, a)):
                     s_bit = BIT[strong_d]
+                    if (cands[r_a] & s_bit) == 0 or (cands[r_b] & s_bit) == 0:
+                        continue
+                    e_bit = BIT[elim_d]
+                    elims = tuple(
+                        (r, elim_d) for r in (r_a, r_b) if cands[r] & e_bit
+                    )
+                    if not elims:
+                        continue
                     if all(
                         c == r_a
                         or c == r_b
@@ -1052,7 +1174,7 @@ def _find_ur_type4(board: Board) -> Step | None:
                         return Step(
                             tech=Tech.UNIQUE_RECTANGLE,
                             tier=3,
-                            eliminations=((r_a, elim_d), (r_b, elim_d)),
+                            eliminations=elims,
                             detail=(
                                 f"UR Type 4 {{{a},{b}}} strong {strong_d} in {UNIT_NAMES[u]} "
                                 f"({','.join(cell_name(q) for q in rect)}) "
@@ -1062,26 +1184,25 @@ def _find_ur_type4(board: Board) -> Step | None:
     return None
 
 
-def _find_ur_type5(board: Board) -> Step | None:
+def _find_ur_type5(board: Board, unit_placed: list[int] | None = None) -> Step | None:
     """UR Type 5 (diagonal 2-roof or 3-roof sharing a single extra digit x)."""
     values = board.values
     cands = board.cands
+    placed = unit_placed if unit_placed is not None else _unit_placed_masks(values)
     for rect in UR_RECTS:
         q0, q1, q2, q3 = rect
         if values[q0] or values[q1] or values[q2] or values[q3]:
             continue
-        common = cands[q0] & cands[q1] & cands[q2] & cands[q3]
-        if POPCOUNT[common] < 2:
-            continue
         rect_mask = CELL_BIT[q0] | CELL_BIT[q1] | CELL_BIT[q2] | CELL_BIT[q3]
-        for a, b in combinations(DIGITS_OF[common], 2):
-            pair_mask = BIT[a] | BIT[b]
+        for a, b, pair_mask in _rect_pair_candidates(rect, cands, placed):
             roof = [q for q in rect if cands[q] != pair_mask]
             n_roof = len(roof)
             if n_roof not in (2, 3):
                 continue
             # Adjacent 2-roof pairs are covered by Type 2
             if n_roof == 2 and roof[1] in PEER_SET[roof[0]]:
+                continue
+            if any((cands[r] & pair_mask) == 0 for r in roof):
                 continue
             extra0 = cands[roof[0]] & (ALL ^ pair_mask)
             if POPCOUNT[extra0] != 1:
@@ -1116,21 +1237,18 @@ def _find_ur_type5(board: Board) -> Step | None:
     return None
 
 
-def _find_ur_type6(board: Board) -> Step | None:
+def _find_ur_type6(board: Board, unit_placed: list[int] | None = None) -> Step | None:
     """UR Type 6 (2 diagonal floors, 2 diagonal roofs; strong links on parallel rows then cols)."""
     values = board.values
     cands = board.cands
+    placed = unit_placed if unit_placed is not None else _unit_placed_masks(values)
     for rect in UR_RECTS:
         q0, q1, q2, q3 = rect
         if values[q0] or values[q1] or values[q2] or values[q3]:
             continue
-        common = cands[q0] & cands[q1] & cands[q2] & cands[q3]
-        if POPCOUNT[common] < 2:
-            continue
         r1, r2 = ROW[q0], ROW[q2]
         c1, c2 = COL[q0], COL[q1]
-        for a, b in combinations(DIGITS_OF[common], 2):
-            pair_mask = BIT[a] | BIT[b]
+        for a, b, pair_mask in _rect_pair_candidates(rect, cands, placed):
             f0 = cands[q0] == pair_mask
             f1 = cands[q1] == pair_mask
             f2 = cands[q2] == pair_mask
@@ -1141,10 +1259,15 @@ def _find_ur_type6(board: Board) -> Step | None:
                 roofs = (q0, q3)
             else:
                 continue
+            if (cands[roofs[0]] & pair_mask) == 0 or (cands[roofs[1]] & pair_mask) == 0:
+                continue
 
             # Locked canonical inner order: d_strong in (a, b) -> parallel rows (r1, r2) -> parallel cols (c1, c2)
             for d_strong in (a, b):
                 s_bit = BIT[d_strong]
+                if (cands[roofs[0]] & s_bit) == 0 or (cands[roofs[1]] & s_bit) == 0:
+                    continue
+                elims = ((roofs[0], d_strong), (roofs[1], d_strong))
                 if all(
                     c == q0 or c == q1 or values[c] != 0 or (cands[c] & s_bit) == 0
                     for c in ROWS[r1]
@@ -1155,7 +1278,7 @@ def _find_ur_type6(board: Board) -> Step | None:
                     return Step(
                         tech=Tech.UNIQUE_RECTANGLE,
                         tier=3,
-                        eliminations=((roofs[0], d_strong), (roofs[1], d_strong)),
+                        eliminations=elims,
                         detail=(
                             f"UR Type 6 {{{a},{b}}} strong {d_strong} in r{r1 + 1},r{r2 + 1} "
                             f"({','.join(cell_name(q) for q in rect)}) "
@@ -1172,7 +1295,7 @@ def _find_ur_type6(board: Board) -> Step | None:
                     return Step(
                         tech=Tech.UNIQUE_RECTANGLE,
                         tier=3,
-                        eliminations=((roofs[0], d_strong), (roofs[1], d_strong)),
+                        eliminations=elims,
                         detail=(
                             f"UR Type 6 {{{a},{b}}} strong {d_strong} in c{c1 + 1},c{c2 + 1} "
                             f"({','.join(cell_name(q) for q in rect)}) "
@@ -1182,19 +1305,16 @@ def _find_ur_type6(board: Board) -> Step | None:
     return None
 
 
-def _find_hidden_ur(board: Board) -> Step | None:
+def _find_hidden_ur(board: Board, unit_placed: list[int] | None = None) -> Step | None:
     """Hidden UR (1+ bivalue floor, orthogonal row+col strong links at diagonal opposite)."""
     values = board.values
     cands = board.cands
+    placed = unit_placed if unit_placed is not None else _unit_placed_masks(values)
     for rect in UR_RECTS:
         q0, q1, q2, q3 = rect
         if values[q0] or values[q1] or values[q2] or values[q3]:
             continue
-        common = cands[q0] & cands[q1] & cands[q2] & cands[q3]
-        if POPCOUNT[common] < 2:
-            continue
-        for a, b in combinations(DIGITS_OF[common], 2):
-            pair_mask = BIT[a] | BIT[b]
+        for a, b, pair_mask in _rect_pair_candidates(rect, cands, placed):
             for f_idx in range(4):
                 if cands[rect[f_idx]] != pair_mask:
                     continue
@@ -1205,7 +1325,11 @@ def _find_hidden_ur(board: Board) -> Step | None:
                 row_u = ROWS[ROW[opp]]
                 col_u = COLS[COL[opp]]
                 for keep_d, elim_d in ((a, b), (b, a)):
+                    if (cands[opp] & BIT[elim_d]) == 0:
+                        continue
                     k_bit = BIT[keep_d]
+                    if (cands[adj_r] & k_bit) == 0 or (cands[adj_c] & k_bit) == 0:
+                        continue
                     if all(
                         c == opp or c == adj_r or values[c] != 0 or (cands[c] & k_bit) == 0
                         for c in row_u
@@ -1226,26 +1350,45 @@ def _find_hidden_ur(board: Board) -> Step | None:
     return None
 
 
-def _find_unique_loop_6(board: Board) -> Step | None:
+def _find_unique_loop_6(
+    board: Board, unit_placed: list[int] | None = None
+) -> Step | None:
     """6-cell Unique Loop (Types 1 -> 2 -> 3 -> 4) with strict <= 1 color per unit invariant."""
     values = board.values
     cands = board.cands
+    placed = unit_placed if unit_placed is not None else _unit_placed_masks(values)
 
     for a in range(1, 9):
         bit_a = BIT[a]
         for b in range(a + 1, 10):
             pair_mask = bit_a | BIT[b]
+            n_floors = 0
+            for c in range(N):
+                if values[c] == 0 and cands[c] == pair_mask:
+                    n_floors += 1
+            if n_floors < 4:
+                continue
+
             pool = [
                 c
                 for c in range(N)
-                if values[c] == 0 and (cands[c] & pair_mask) == pair_mask
+                if values[c] == 0
+                and (cands[c] & pair_mask) != 0
+                and (
+                    (
+                        placed[CELL_UNITS[c][0]]
+                        | placed[CELL_UNITS[c][1]]
+                        | placed[CELL_UNITS[c][2]]
+                    )
+                    & pair_mask
+                )
+                == 0
             ]
             if len(pool) < 6:
                 continue
 
             is_roof = {c: (cands[c] != pair_mask) for c in pool}
-            n_floors = sum(1 for c in pool if not is_roof[c])
-            if n_floors < 4:
+            if sum(1 for c in pool if not is_roof[c]) < 4:
                 continue
 
             # Strictly ascending adjacency lists for deterministic canonical 6-cycle DFS
@@ -1368,16 +1511,22 @@ def _find_unique_loop_6(board: Board) -> Step | None:
                                     # 1. UL-6 Type 1 (1 roof)
                                     if len(roofs) == 1:
                                         r = roofs[0]
-                                        return Step(
-                                            tech=Tech.UNIQUE_RECTANGLE,
-                                            tier=3,
-                                            eliminations=((r, a), (r, b)),
-                                            detail=(
-                                                f"Unique Loop (6) Type 1 {{{a},{b}}} "
-                                                f"({','.join(cell_name(c) for c in path)}) "
-                                                f"roof {cell_name(r)}"
-                                            ),
-                                        )
+                                        hit = cands[r] & pair_mask
+                                        if hit:
+                                            elims_1 = tuple(
+                                                (r, d) for d in DIGITS_OF[hit]
+                                            )
+                                            return Step(
+                                                tech=Tech.UNIQUE_RECTANGLE,
+                                                tier=3,
+                                                eliminations=elims_1,
+                                                detail=(
+                                                    f"Unique Loop (6) Type 1 {{{a},{b}}} "
+                                                    f"({','.join(cell_name(c) for c in path)}) "
+                                                    f"roof {cell_name(r)}"
+                                                ),
+                                            )
+                                        continue
 
                                     # len(roofs) == 2 (r_a < r_b)
                                     r_a, r_b = roofs
@@ -1479,6 +1628,19 @@ def _find_unique_loop_6(board: Board) -> Step | None:
                                         unit = UNITS[u]
                                         for strong_d, elim_d in ((a, b), (b, a)):
                                             s_bit = BIT[strong_d]
+                                            if (
+                                                (cands[r_a] & s_bit) == 0
+                                                or (cands[r_b] & s_bit) == 0
+                                            ):
+                                                continue
+                                            e_bit = BIT[elim_d]
+                                            elims_4 = tuple(
+                                                (r, elim_d)
+                                                for r in (r_a, r_b)
+                                                if cands[r] & e_bit
+                                            )
+                                            if not elims_4:
+                                                continue
                                             if all(
                                                 c == r_a
                                                 or c == r_b
@@ -1489,7 +1651,7 @@ def _find_unique_loop_6(board: Board) -> Step | None:
                                                 return Step(
                                                     tech=Tech.UNIQUE_RECTANGLE,
                                                     tier=3,
-                                                    eliminations=((r_a, elim_d), (r_b, elim_d)),
+                                                    eliminations=elims_4,
                                                     detail=(
                                                         f"Unique Loop (6) Type 4 {{{a},{b}}} "
                                                         f"strong {strong_d} in {UNIT_NAMES[u]} "
@@ -1520,15 +1682,16 @@ def _find_unique_loop_6(board: Board) -> Step | None:
 
 def find_unique_rectangle(board: Board) -> Step | None:
     """Detect UR Types 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> Hidden UR -> 6-Cell Unique Loop."""
+    placed = _unit_placed_masks(board.values)
     return (
-        _find_ur_type1(board)
-        or _find_ur_type2(board)
-        or _find_ur_type3(board)
-        or _find_ur_type4(board)
-        or _find_ur_type5(board)
-        or _find_ur_type6(board)
-        or _find_hidden_ur(board)
-        or _find_unique_loop_6(board)
+        _find_ur_type1(board, placed)
+        or _find_ur_type2(board, placed)
+        or _find_ur_type3(board, placed)
+        or _find_ur_type4(board, placed)
+        or _find_ur_type5(board, placed)
+        or _find_ur_type6(board, placed)
+        or _find_hidden_ur(board, placed)
+        or _find_unique_loop_6(board, placed)
     )
 
 

@@ -1912,3 +1912,277 @@ def test_continuous_nice_loop_x_xy_aic_and_grouped() -> None:
     assert "Continuous Loop" not in step_ns.detail
     assert "[len=7]" in step_ns.detail
     assert step_ns.eliminations == ((_rc(2, 0), 1),)
+
+
+# ---- Regression tests for audit fixes (Tier 3 & Tier 4) ----
+
+
+def test_empty_rectangle_same_stack_and_same_band_single_cell_arm() -> None:
+    # 1. Row conjugate pair + single-cell row arm in same stack:
+    #    Box 0 ER on d=1: r1c2 (single-cell row arm), r2c1 & r3c1 (col arm)
+    #    Row 4 conjugate pair: r4c1, r4c2 (outside box 0, COL[p_out] == COL[r1c2])
+    #    Target: r7c2 (col 2, box 6) must be eliminated; r1c2 itself must NOT be eliminated.
+    vals, cands = _blank_board(_mask(8, 9))
+    for c in (_rc(0, 1), _rc(1, 0), _rc(2, 0), _rc(3, 0), _rc(3, 1), _rc(6, 1)):
+        cands[c] |= BIT[1]
+    step = find_empty_rectangle(Board.from_candidates(vals, cands))
+    assert step is not None
+    assert step.tech == Tech.EMPTY_RECTANGLE
+    assert step.eliminations == ((_rc(6, 1), 1),)
+
+    # Negative: adding a second cell on the row arm (r1c3) invalidates same-stack elimination
+    cands_two = list(cands)
+    cands_two[_rc(0, 2)] |= BIT[1]
+    assert find_empty_rectangle(Board.from_candidates(vals, cands_two)) is None
+
+    # 2. Col conjugate pair + single-cell col arm in same band:
+    #    Box 0 ER on d=2: r2c1 (single-cell col arm), r1c2 & r1c3 (row arm)
+    #    Col 4 conjugate pair: r1c4, r2c4 (outside box 0, ROW[p_out] == ROW[r2c1])
+    #    Target: r2c7 (row 2, box 2) must be eliminated.
+    vals2, cands2 = _blank_board(_mask(8, 9))
+    for c in (_rc(1, 0), _rc(0, 1), _rc(0, 2), _rc(0, 3), _rc(1, 3), _rc(1, 6)):
+        cands2[c] |= BIT[2]
+    step2 = find_empty_rectangle(Board.from_candidates(vals2, cands2))
+    assert step2 is not None
+    assert step2.tech == Tech.EMPTY_RECTANGLE
+    assert step2.eliminations == ((_rc(1, 6), 2),)
+
+
+def test_wxyz_wing_locked_type0_and_excludes_naked_quad() -> None:
+    # Locked (Type-0) WXYZ-Wing: 4 bent cells, 4 digits, 0 non-restricted digits
+    vals, cands = _blank_board(_mask(6, 7, 8, 9))
+    cands[_rc(0, 0)] = _mask(1, 2, 3, 4)  # pivot
+    cands[_rc(0, 1)] = _mask(1, 2, 3, 4)  # w1 (row 0, box 0)
+    cands[_rc(0, 4)] = _mask(1, 2)        # w2 (row 0)
+    cands[_rc(1, 0)] = _mask(3, 4)        # w3 (box 0)
+    # External targets: r1c8 has 1 (row 0), r2c2 has 3 (box 0)
+    cands[_rc(0, 7)] = _mask(1, 6, 7)
+    cands[_rc(1, 1)] = _mask(3, 6, 7)
+
+    step = find_wxyz_wing(Board.from_candidates(vals, cands))
+    assert step is not None
+    assert step.tech == Tech.XYZ_WING
+    assert "Locked WXYZ-Wing" in step.detail
+    assert step.eliminations == ((_rc(0, 7), 1), (_rc(1, 1), 3))
+
+    # Single-unit Naked Quad (all 4 cells in row 0) must still be excluded by find_wxyz_wing
+    vals_nq, cands_nq = _blank_board(_mask(6, 7, 8, 9))
+    cands_nq[_rc(0, 0)] = _mask(1, 2)
+    cands_nq[_rc(0, 1)] = _mask(2, 3)
+    cands_nq[_rc(0, 2)] = _mask(3, 4)
+    cands_nq[_rc(0, 3)] = _mask(1, 4)
+    cands_nq[_rc(0, 5)] = _mask(1, 6, 7)
+    assert find_wxyz_wing(Board.from_candidates(vals_nq, cands_nq)) is None
+
+
+def test_unique_rectangle_and_ul6_missing_candidate_roofs() -> None:
+    # 1. Missing-candidate UR Type 1: 3 floors {1,2}, roof {1,7} (2 already eliminated)
+    vals1, cands1 = _blank_board(_mask(4, 5, 6))
+    cands1[_rc(0, 0)] = _mask(1, 2)
+    cands1[_rc(0, 1)] = _mask(1, 2)
+    cands1[_rc(3, 0)] = _mask(1, 2)
+    cands1[_rc(3, 1)] = _mask(1, 7)
+    step1 = find_unique_rectangle(Board.from_candidates(vals1, cands1))
+    assert step1 is not None
+    assert "UR Type 1" in step1.detail
+    assert step1.eliminations == ((_rc(3, 1), 1),)
+
+    # Soundness guard: if digit 2 is actually PLACED in box 3 (r5c3=2), UR MUST NOT fire!
+    vals1_blk = list(vals1)
+    cands1_blk = list(cands1)
+    vals1_blk[_rc(4, 2)] = 2
+    cands1_blk[_rc(4, 2)] = BIT[2]
+    assert find_unique_rectangle(Board.from_candidates(vals1_blk, cands1_blk)) is None
+
+    # 2. Missing-candidate UR Type 2: floors {1,2}, roofs {1,7} & {2,7} -> elim 7
+    vals2, cands2 = _blank_board(_mask(4, 5, 6))
+    cands2[_rc(0, 0)] = _mask(1, 2)
+    cands2[_rc(0, 1)] = _mask(1, 2)
+    cands2[_rc(3, 0)] = _mask(1, 7)
+    cands2[_rc(3, 1)] = _mask(2, 7)
+    cands2[_rc(3, 5)] = _mask(4, 5, 7)
+    step2 = find_unique_rectangle(Board.from_candidates(vals2, cands2))
+    assert step2 is not None
+    assert "UR Type 2" in step2.detail
+    assert step2.eliminations == ((_rc(3, 5), 7),)
+
+    # 3. Missing-candidate UR Type 4: floors {1,2}, roofs {1,7} & {1,2,8}, strong 1 in r4 -> elim r4c2!=2
+    vals4, cands4 = _blank_board(_mask(4, 5, 6))
+    cands4[_rc(0, 0)] = _mask(1, 2)
+    cands4[_rc(0, 1)] = _mask(1, 2)
+    cands4[_rc(3, 0)] = _mask(1, 7)
+    cands4[_rc(3, 1)] = _mask(1, 2, 8)
+    step4 = find_unique_rectangle(Board.from_candidates(vals4, cands4))
+    assert step4 is not None
+    assert "UR Type 4" in step4.detail
+    assert step4.eliminations == ((_rc(3, 1), 2),)
+
+    # 4. Missing-candidate Hidden UR: floor r1c1={1,2}, adj_r r4c1={1,7} (missing 2),
+    #    adj_c r1c2={1,8}, opp r4c2={1,2,9}, strong 1 in r4 & c2 -> elim r4c2!=2
+    valsh, candsh = _blank_board(_mask(4, 5, 6))
+    candsh[_rc(0, 0)] = _mask(1, 2)
+    candsh[_rc(0, 1)] = _mask(1, 8)
+    candsh[_rc(3, 0)] = _mask(1, 7)
+    candsh[_rc(3, 1)] = _mask(1, 2, 9)
+    steph = find_unique_rectangle(Board.from_candidates(valsh, candsh))
+    assert steph is not None
+    assert "Hidden UR" in steph.detail
+    assert steph.eliminations == ((_rc(3, 1), 2),)
+
+    # 5. Missing-candidate 6-Cell Unique Loop Type 1:
+    #    Loop: r1c1(0,0) - r1c4(0,3) - r2c4(1,3) - r2c7(1,6) - r3c7(2,6) - r3c1(2,0)
+    #    5 floors {1,2}, 1 roof r3c1={1,7} (missing 2) -> elim r3c1!=1
+    vals6, cands6 = _blank_board(_mask(4, 5, 6))
+    for c in (_rc(0, 0), _rc(0, 3), _rc(1, 3), _rc(1, 6), _rc(2, 6)):
+        cands6[c] = _mask(1, 2)
+    cands6[_rc(2, 0)] = _mask(1, 7)
+    step6 = find_unique_rectangle(Board.from_candidates(vals6, cands6))
+    assert step6 is not None
+    assert "Unique Loop (6) Type 1" in step6.detail
+    assert step6.eliminations == ((_rc(2, 0), 1),)
+
+
+def test_grouped_x_chain_5cell_er_cross() -> None:
+    # 1. 5-cell ER cross in Box 0 (r1c1, r1c2, r1c3, r2c1, r3c1):
+    #    Graph must create 2-cell non-corner arm nodes (r1c2,r1c3) and (r2c1,r3c1)
+    #    with strong links to the full perpendicular 3-cell arms.
+    vals, cands = _blank_board(_mask(8, 9))
+    for c in (_rc(0, 0), _rc(0, 1), _rc(0, 2), _rc(1, 0), _rc(2, 0)):
+        cands[c] |= BIT[1]
+    b = Board.from_candidates(vals, cands)
+    aux = build_aux_views(b)
+    nodes, _, _, strong_adj, _ = _build_grouped_digit_graph(
+        b, 1, aux.graph().cand_cells_mask[1]
+    )
+    assert (_rc(0, 1), _rc(0, 2)) in nodes
+    assert (_rc(1, 0), _rc(2, 0)) in nodes
+    i_row_full = nodes.index((_rc(0, 0), _rc(0, 1), _rc(0, 2)))
+    i_col_full = nodes.index((_rc(0, 0), _rc(1, 0), _rc(2, 0)))
+    i_row_arm = nodes.index((_rc(0, 1), _rc(0, 2)))
+    i_col_arm = nodes.index((_rc(1, 0), _rc(2, 0)))
+    assert i_col_arm in strong_adj[i_row_full]
+    assert i_row_arm in strong_adj[i_col_full]
+
+    # 2. Full Grouped X-Chain traversing a 5-cell ER cross in Box 0:
+    #    [r1c2/r1c3] =(b1) [r1c1/r2c1/r3c1] -(c1) r4c1 =(r4) r4c5 -(c5) r7c5 =(r7) r7c9
+    #    Target r1c9 sees [r1c2/r1c3] (row 1) and r7c9 (col 9).
+    vals2, cands2 = _blank_board(_mask(8, 9))
+    for c in (
+        _rc(0, 0), _rc(0, 1), _rc(0, 2), _rc(1, 0), _rc(2, 0),  # Box 0 5-cell ER cross
+        _rc(3, 0), _rc(3, 4),                                   # r4 conj pair
+        _rc(6, 4), _rc(6, 8),                                   # r7 conj pair
+        _rc(0, 8),                                              # target r1c9
+        # Break all other rows/cols/boxes (including b8 col5/col6!) so ONLY the 5-cell ER chain works:
+        _rc(0, 5), _rc(1, 3), _rc(1, 5), _rc(1, 6), _rc(2, 3), _rc(2, 5), _rc(2, 7),
+        _rc(4, 0), _rc(4, 1), _rc(4, 3), _rc(4, 4), _rc(4, 6), _rc(4, 8),
+        _rc(5, 1), _rc(5, 2), _rc(5, 3), _rc(5, 5), _rc(5, 7), _rc(5, 8),
+        _rc(7, 1), _rc(7, 2), _rc(7, 3), _rc(7, 4), _rc(7, 5), _rc(7, 6), _rc(7, 7), _rc(7, 8),
+        _rc(8, 0), _rc(8, 2), _rc(8, 3), _rc(8, 4), _rc(8, 5), _rc(8, 6), _rc(8, 7), _rc(8, 8),
+    ):
+        cands2[c] |= BIT[1]
+    b2 = Board.from_candidates(vals2, cands2)
+    assert find_x_chain(b2, build_aux_views(b2)) is None
+    step2 = find_grouped_x_chain(b2, build_aux_views(b2))
+    assert step2 is not None
+    assert step2.tech == Tech.X_CHAIN
+    assert "[len=5]" in step2.detail
+    assert (_rc(0, 8), 1) in step2.eliminations
+
+
+def test_cnl_simple_ring_revisit_and_non_simple_parent_recovery() -> None:
+    from techniques.tier4 import (
+        LinkGraph,
+        NUM_NODES,
+        _continuous_loop_eliminations,
+        _find_chain,
+        _find_simple_ring_path,
+    )
+
+    # 1. Revisit closure: s=n0 has direct depth-1 strong link to t=n3 (0 elims),
+    #    AND depth-3 simple ring n0 = n1 - n2 = n3 - n0 with elimination target n4 on (n1, n2).
+    #    Starting at s=n0 MUST close the depth-3 CNL via revisit check!
+    n_nodes = NUM_NODES
+    s_sets: list[set[int]] = [set() for _ in range(n_nodes)]
+    w_sets: list[set[int]] = [set() for _ in range(n_nodes)]
+    n0, n1, n2, n3, n4 = (0, 9, 18, 27, 36)
+    for a_n, b_n in ((n0, n1), (n0, n3), (n2, n3)):
+        s_sets[a_n].add(b_n)
+        s_sets[b_n].add(a_n)
+    for a_n, b_n in ((n1, n2), (n3, n0), (n1, n4), (n2, n4)):
+        w_sets[a_n].add(b_n)
+        w_sets[b_n].add(a_n)
+    g1 = LinkGraph(
+        cand_cells_mask=(0,) * 10,
+        is_bivalue_cell=(False,) * 81,
+        strong_cell=tuple(() for _ in range(n_nodes)),
+        strong_unit=tuple(() for _ in range(n_nodes)),
+        strong_all=tuple(tuple(sorted(st)) for st in s_sets),
+        weak_peer=tuple(() for _ in range(n_nodes)),
+        weak_peer_set=tuple(frozenset() for _ in range(n_nodes)),
+        weak_bivalue_peer=tuple(() for _ in range(n_nodes)),
+        weak_bivalue_peer_set=tuple(frozenset() for _ in range(n_nodes)),
+        weak_all=tuple(tuple(sorted(st)) for st in w_sets),
+        weak_all_set=tuple(frozenset(st) for st in w_sets),
+    )
+    step1 = _find_chain(g1, "aic", max_depth=6)
+    assert step1 is not None
+    assert "Continuous Loop [len=4]" in step1.detail
+    assert step1.eliminations == ((4, 1),)
+
+    # 2. Simple-ring DAG fallback when single-parent path is non-simple (or has 0 elims):
+    #    Verify _find_simple_ring_path skips repeated node n1 at layer 4 and recovers the
+    #    simple depth-5 ring [n0, n1, n2, n3, n4, n5] with eliminations on BOTH weak links.
+    s2: list[set[int]] = [set() for _ in range(n_nodes)]
+    w2: list[set[int]] = [set() for _ in range(n_nodes)]
+    n0, n1, n2, n3, n4, n5, t_end, t_mid = (0, 9, 18, 27, 36, 45, 54, 63)
+    for a_n, b_n in ((n0, n1), (n2, n3), (n1, n5), (n4, n5)):
+        s2[a_n].add(b_n)
+        s2[b_n].add(a_n)
+    for a_n, b_n in (
+        (n1, n2),
+        (n3, n1),
+        (n3, n4),
+        (n5, n0),
+        (n0, t_end),
+        (n5, t_end),
+        (n3, t_mid),
+        (n4, t_mid),
+    ):
+        w2[a_n].add(b_n)
+        w2[b_n].add(a_n)
+    g2 = LinkGraph(
+        cand_cells_mask=(0,) * 10,
+        is_bivalue_cell=(False,) * 81,
+        strong_cell=tuple(() for _ in range(n_nodes)),
+        strong_unit=tuple(() for _ in range(n_nodes)),
+        strong_all=tuple(tuple(sorted(st)) for st in s2),
+        weak_peer=tuple(() for _ in range(n_nodes)),
+        weak_peer_set=tuple(frozenset() for _ in range(n_nodes)),
+        weak_bivalue_peer=tuple(() for _ in range(n_nodes)),
+        weak_bivalue_peer_set=tuple(frozenset() for _ in range(n_nodes)),
+        weak_all=tuple(tuple(sorted(st)) for st in w2),
+        weak_all_set=tuple(frozenset(st) for st in w2),
+    )
+    dist_off = [-1] * n_nodes
+    dist_on = [-1] * n_nodes
+    dist_off[n0] = 0
+    dist_on[n1] = 1
+    dist_off[n2] = 2
+    dist_on[n3] = 3
+    dist_off[n1] = 4  # smaller index -> single-parent BFS would pick non-simple parent_on[n5]=n1
+    dist_off[n4] = 4
+    dist_on[n5] = 5
+    res2 = _find_simple_ring_path(
+        n0,
+        n5,
+        5,
+        dist_off,
+        dist_on,
+        g2.strong_all,
+        g2.weak_all,
+        lambda p: _continuous_loop_eliminations(g2, "aic", p),
+    )
+    assert res2 is not None
+    ring_path, ring_elims = res2
+    assert ring_path == [n0, n1, n2, n3, n4, n5]
+    assert ring_elims == ((6, 1), (7, 1))
