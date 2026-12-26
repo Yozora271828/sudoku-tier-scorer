@@ -12,10 +12,11 @@ Finalized human-cognitive canonical scan order (Design.md §4):
   9. FINNED_X_WING     (bit 20 — Finned/Sashimi X-Wing)
  10. FINNED_SWORDFISH  (bit 20 — Finned/Sashimi Swordfish, shares bit 20)
  11. JELLYFISH         (bit 21 — 4x4 basic fish)
- 12. UNIQUE_RECTANGLE  (bit  9 — UR Types 1-6, Hidden UR, 6-Cell Unique Loop; gated by allow_uniqueness)
- 13. WXYZ_WING         (bit 19 — pivot-based 4-cell bent wing, shares bit 19 with XYZ-Wing)
- 14. NAKED_QUAD        (bit 10 — reuses find_naked_subset(k=4), tier=3, single-unit scope)
- 15. HIDDEN_QUAD       (bit 11 — reuses find_hidden_subset(k=4), tier=3)
+ 12. BUG_PLUS_ONE      (bit  9 — BUG+1 direct placement, shares bit 9; gated by allow_uniqueness)
+ 13. UNIQUE_RECTANGLE  (bit  9 — UR Types 1-6, Hidden UR, 6-Cell Unique Loop; gated by allow_uniqueness)
+ 14. WXYZ_WING         (bit 19 — pivot-based 4-cell bent wing, shares bit 19 with XYZ-Wing)
+ 15. NAKED_QUAD        (bit 10 — reuses find_naked_subset(k=4), tier=3, single-unit scope)
+ 16. HIDDEN_QUAD       (bit 11 — reuses find_hidden_subset(k=4), tier=3)
 """
 
 from __future__ import annotations
@@ -940,6 +941,88 @@ def find_wxyz_wing(board: Board) -> Step | None:
 
 
 # ---------------------------------------------------------------------------
+# BUG+1 (Bivalue Universal Grave + 1, bit 9, gated by allow_uniqueness)
+# ---------------------------------------------------------------------------
+
+
+def find_bug_plus_one(board: Board) -> Step | None:
+    """Detect BUG+1 (Bivalue Universal Grave + 1, bit 9, gated by allow_uniqueness).
+
+    Verifies the exact pure-BUG invariant via per-unit 9-bit occurrence bitmasks:
+      - Every empty cell has 2 candidates except exactly one trivalue cell p.
+      - Every unplaced digit appears twice in every unit not containing p.
+      - In all 3 units of p (row, col, box), the exact same digit d* in cands[p]
+        appears 3 times while all other unplaced digits appear twice.
+    Returns a direct placement Step(placements=((p, d*),)) per Design.md §2.3 (4).
+    """
+    values = board.values
+    cands = board.cands
+
+    trivalue = -1
+    for c in range(N):
+        if values[c] != 0:
+            continue
+        pc = POPCOUNT[cands[c]]
+        if pc == 2:
+            continue
+        if pc == 3 and trivalue == -1:
+            trivalue = c
+            continue
+        return None
+
+    if trivalue == -1:
+        return None
+
+    p_row, p_col, p_box = CELL_UNITS[trivalue]
+    d_star_bit = 0
+
+    for u in range(27):
+        placed = 0
+        seen1 = 0
+        seen2 = 0
+        seen3 = 0
+        seen4 = 0
+        for c in UNITS[u]:
+            v = values[c]
+            if v != 0:
+                v_bit = BIT[v]
+                if placed & v_bit:
+                    return None
+                placed |= v_bit
+            else:
+                m = cands[c]
+                seen4 |= seen3 & m
+                seen3 |= seen2 & m
+                seen2 |= seen1 & m
+                seen1 |= m
+
+        unplaced = ALL ^ placed
+        if seen4 != 0 or seen1 != unplaced or seen2 != unplaced:
+            return None
+
+        if u == p_row or u == p_col or u == p_box:
+            if POPCOUNT[seen3] != 1:
+                return None
+            if d_star_bit == 0:
+                d_star_bit = seen3
+            elif d_star_bit != seen3:
+                return None
+        elif seen3 != 0:
+            return None
+
+    if d_star_bit == 0 or (cands[trivalue] & d_star_bit) == 0:
+        return None
+
+    d_star = LSB_DIGIT[d_star_bit]
+    return Step(
+        tech=Tech.UNIQUE_RECTANGLE,
+        tier=3,
+        placements=((trivalue, d_star),),
+        detail=f"BUG+1 {cell_name(trivalue)}={d_star}",
+    )
+
+
+# ---------------------------------------------------------------------------
 # Unique Rectangles (Types 1-6, Hidden UR) & 6-Cell Unique Loop (bit 9)
 # ---------------------------------------------------------------------------
 
@@ -1719,10 +1802,15 @@ TIER3_DETECTORS: tuple[Detector, ...] = (
     find_finned_x_wing,
     find_finned_swordfish,
     find_jellyfish,
+    find_bug_plus_one,
     find_unique_rectangle,
     find_wxyz_wing,
     find_naked_quad,
     find_hidden_quad,
+)
+
+_UNIQUENESS_DETECTORS: frozenset[Detector] = frozenset(
+    (find_bug_plus_one, find_unique_rectangle)
 )
 
 
@@ -1730,4 +1818,4 @@ def tier3_detectors(config: ScorerConfig) -> tuple[Detector, ...]:
     """Return canonical Tier 3 detector sequence for the given config."""
     if config.allow_uniqueness:
         return TIER3_DETECTORS
-    return tuple(d for d in TIER3_DETECTORS if d is not find_unique_rectangle)
+    return tuple(d for d in TIER3_DETECTORS if d not in _UNIQUENESS_DETECTORS)

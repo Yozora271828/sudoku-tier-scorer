@@ -1965,6 +1965,72 @@ bool find_wxyz_wing(const Board& board, Step& out, std::string* detail) {
     return false;
 }
 
+bool find_bug_plus_one(const Board& board, Step& out, std::string* detail) {
+    int trivalue = -1;
+    for (uint8_t c = 0; c < kCells; ++c) {
+        if (board.values[c] != 0) continue;
+        const int pc = popcount9(board.cands[c]);
+        if (pc == 2) continue;
+        if (pc == 3 && trivalue == -1) {
+            trivalue = static_cast<int>(c);
+            continue;
+        }
+        return false;
+    }
+    if (trivalue == -1) return false;
+
+    const uint8_t p = static_cast<uint8_t>(trivalue);
+    const uint8_t p_row = CELL_UNITS[p][0];
+    const uint8_t p_col = CELL_UNITS[p][1];
+    const uint8_t p_box = CELL_UNITS[p][2];
+    uint16_t d_star_bit = 0;
+
+    for (uint8_t u = 0; u < 27; ++u) {
+        uint16_t placed = 0;
+        uint16_t seen1 = 0;
+        uint16_t seen2 = 0;
+        uint16_t seen3 = 0;
+        uint16_t seen4 = 0;
+        for (uint8_t c : UNITS[u]) {
+            const uint8_t v = board.values[c];
+            if (v != 0) {
+                const uint16_t v_bit = BIT[v];
+                if (placed & v_bit) return false;
+                placed |= v_bit;
+            } else {
+                const uint16_t m = board.cands[c];
+                seen4 |= static_cast<uint16_t>(seen3 & m);
+                seen3 |= static_cast<uint16_t>(seen2 & m);
+                seen2 |= static_cast<uint16_t>(seen1 & m);
+                seen1 |= m;
+            }
+        }
+        const uint16_t unplaced = static_cast<uint16_t>(kAllCands ^ placed);
+        if (seen4 != 0 || seen1 != unplaced || seen2 != unplaced) return false;
+
+        if (u == p_row || u == p_col || u == p_box) {
+            if (popcount9(seen3) != 1) return false;
+            if (d_star_bit == 0) {
+                d_star_bit = seen3;
+            } else if (d_star_bit != seen3) {
+                return false;
+            }
+        } else if (seen3 != 0) {
+            return false;
+        }
+    }
+
+    if (d_star_bit == 0 || (board.cands[p] & d_star_bit) == 0) return false;
+
+    const uint8_t d_star = lsb_digit(d_star_bit);
+    out.reset(Tech::UNIQUE_RECTANGLE, 3);
+    out.placements.push_back({p, d_star});
+    if (detail != nullptr) {
+        *detail = "BUG+1 " + cell_name(p) + "=" + std::to_string(d_star);
+    }
+    return true;
+}
+
 bool find_unique_rectangle(const Board& board, Step& out, std::string* detail) {
     const auto placed = compute_unit_placed_masks(board);
     if (find_ur_type1(board, placed, out, detail)) return true;
@@ -2001,6 +2067,7 @@ bool find_tier3(
     if (find_finned_x_wing(board, out, detail)) return true;
     if (find_finned_swordfish(board, out, detail)) return true;
     if (find_jellyfish(board, out, detail)) return true;
+    if (cfg.allow_uniqueness && find_bug_plus_one(board, out, detail)) return true;
     if (cfg.allow_uniqueness && find_unique_rectangle(board, out, detail)) return true;
     if (find_wxyz_wing(board, out, detail)) return true;
     if (find_naked_quad(board, out, detail)) return true;

@@ -4,7 +4,7 @@
   "flags": 1,
   "seed": 42,
   "sha256_sdkb": "87513125bbaea508e9833133917efc5aacda18d80d21637ce16f78170712a70d",
-  "sha256_expected_csv": "18239ddc6a926d211a4b88f8348aa68d4763f96e8bc45d1683f5365c6dca7bd9",
+  "sha256_expected_csv": "3ec5fce5274bc719ef747ecaab84d61f3bfaa408a348e0674e96c5d0ed86f168",
   "csv_columns": [
     "record_idx",
     "minlex_hash",
@@ -44,15 +44,15 @@
   "base_tier_hist": {
     "1": 350,
     "2": 558,
-    "3": 615,
-    "4": 420,
+    "3": 629,
+    "4": 406,
     "5": 57
   },
   "final_tier_hist": {
     "1": 350,
     "2": 450,
-    "3": 634,
-    "4": 465,
+    "3": 647,
+    "4": 452,
     "5": 101
   },
   "tech_hits": {
@@ -65,7 +65,7 @@
     "6:HIDDEN_PAIR": 473,
     "7:NAKED_TRIPLE": 111,
     "8:HIDDEN_TRIPLE": 37,
-    "9:UNIQUE_RECTANGLE": 299,
+    "9:UNIQUE_RECTANGLE": 318,
     "10:NAKED_QUAD": 2,
     "12:SKYSCRAPER": 451,
     "13:X_WING": 167,
@@ -74,11 +74,11 @@
     "16:W_WING": 302,
     "17:XY_WING": 352,
     "18:SWORDFISH": 25,
-    "19:XYZ_WING": 357,
+    "19:XYZ_WING": 354,
     "20:FINNED_X_WING": 173,
     "21:JELLYFISH": 1,
     "22:X_CHAIN": 64,
-    "23:XY_CHAIN": 258,
+    "23:XY_CHAIN": 241,
     "24:AIC": 334,
     "25:ALS_XZ": 46,
     "26:ALS_XY_WING": 47,

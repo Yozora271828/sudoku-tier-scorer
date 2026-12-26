@@ -1243,6 +1243,183 @@ int test_audit_regressions() {
     return 0;
 }
 
+int test_bug_plus_one() {
+    // Genuine 17-clue puzzle reaching a textbook BUG+1 endgame at r7c4=9
+    const auto grid = parse_grid_str(
+        "000406000"
+        "050000003"
+        "000120000"
+        "200000000"
+        "004000000"
+        "000095007"
+        "000000200"
+        "001300400"
+        "070008000");
+
+    // 1. End-to-end score_puzzle with allow_uniqueness=true vs false
+    ScorerConfig cfg_on{};
+    cfg_on.allow_uniqueness = true;
+    cfg_on.debug_verify_with_oracle = true;
+    cfg_on.record_trace = true;
+    const ScoreResult res_on = score_puzzle(grid, cfg_on);
+    CHECK(res_on.solved && !res_on.invalid);
+    CHECK(res_on.base_tier == 3 && res_on.final_tier == 3);
+    CHECK(res_on.stalls[2] == 6 && res_on.stalls[3] == 1 && res_on.stalls[4] == 0);
+    CHECK(res_on.elim_steps == 7);
+    CHECK((res_on.technique_mask & tech_bit(Tech::UNIQUE_RECTANGLE)) != 0);
+
+    std::size_t bug_idx = res_on.trace.size();
+    int bug_count = 0;
+    for (std::size_t i = 0; i < res_on.trace.size(); ++i) {
+        if (res_on.trace[i].detail.rfind("BUG+1", 0) == 0) {
+            bug_idx = i;
+            ++bug_count;
+        }
+    }
+    CHECK(bug_count == 1);
+    const uint8_t p = rc(6, 3);
+    CHECK(res_on.trace[bug_idx].step.tech == Tech::UNIQUE_RECTANGLE);
+    CHECK(res_on.trace[bug_idx].step.tier == 3);
+    CHECK(res_on.trace[bug_idx].step.placements.size() == 1);
+    CHECK(res_on.trace[bug_idx].step.placements[0].cell == p);
+    CHECK(res_on.trace[bug_idx].step.placements[0].digit == 9);
+    CHECK(res_on.trace[bug_idx].step.eliminations.empty());
+    CHECK(res_on.trace[bug_idx].detail == "BUG+1 r7c4=9");
+
+    ScorerConfig cfg_off{};
+    cfg_off.allow_uniqueness = false;
+    cfg_off.debug_verify_with_oracle = true;
+    cfg_off.record_trace = true;
+    const ScoreResult res_off = score_puzzle(grid, cfg_off);
+    CHECK(res_off.solved && !res_off.invalid);
+    CHECK(res_off.base_tier == 4 && res_off.final_tier == 4);
+    CHECK((res_off.technique_mask & tech_bit(Tech::UNIQUE_RECTANGLE)) == 0);
+
+    // 2. Replay up to the exact BUG+1 board state for direct positive & negative tests
+    Board bug_board{};
+    CHECK(Board::from_grid(grid, bug_board));
+    for (std::size_t i = 0; i < bug_idx; ++i) {
+        for (const auto& pl : res_on.trace[i].step.placements) {
+            CHECK(bug_board.place(pl.cell, pl.digit));
+        }
+        for (const auto& el : res_on.trace[i].step.eliminations) {
+            (void)bug_board.eliminate(el.cell, el.digit);
+        }
+    }
+
+    Step s{};
+    std::string detail;
+    CHECK(find_bug_plus_one(bug_board, s, &detail));
+    CHECK(s.tech == Tech::UNIQUE_RECTANGLE && s.tier == 3);
+    CHECK(s.placements.size() == 1 && s.placements[0].cell == p && s.placements[0].digit == 9);
+    CHECK(s.eliminations.empty());
+    CHECK(detail == "BUG+1 r7c4=9");
+
+    uint8_t other_biv = kCells;
+    uint8_t biv_3row = kCells;
+    for (uint8_t c = 0; c < kCells; ++c) {
+        if (bug_board.values[c] != 0 || c == p) continue;
+        if (other_biv == kCells) other_biv = c;
+        if (biv_3row == kCells) {
+            int row_empties = 0;
+            for (uint8_t rc_cell : ROWS[ROW[c]]) {
+                if (bug_board.values[rc_cell] == 0) ++row_empties;
+            }
+            if (row_empties >= 3) biv_3row = c;
+        }
+    }
+    CHECK(other_biv < kCells && biv_3row < kCells);
+
+    // Neg 1: Pure BUG (0 trivalue cells) -> false
+    {
+        Board b = bug_board;
+        b.cands[p] &= static_cast<uint16_t>(kAllCands ^ BIT[9]);
+        CHECK(!find_bug_plus_one(b, s, &detail));
+    }
+    // Neg 2: BUG+2 (2 trivalue cells) -> false
+    {
+        Board b = bug_board;
+        for (uint8_t d = 1; d <= 9; ++d) {
+            if ((b.cands[other_biv] & BIT[d]) == 0) {
+                b.cands[other_biv] |= BIT[d];
+                break;
+            }
+        }
+        CHECK(!find_bug_plus_one(b, s, &detail));
+    }
+    // Neg 3: 4-candidate cell -> false
+    {
+        Board b = bug_board;
+        for (uint8_t d = 1; d <= 9; ++d) {
+            if ((b.cands[p] & BIT[d]) == 0) {
+                b.cands[p] |= BIT[d];
+                break;
+            }
+        }
+        CHECK(!find_bug_plus_one(b, s, &detail));
+    }
+    // Neg 4: Naked Single present -> false
+    {
+        Board b = bug_board;
+        b.cands[other_biv] &= static_cast<uint16_t>(b.cands[other_biv] - 1);
+        CHECK(!find_bug_plus_one(b, s, &detail));
+    }
+    // Neg 5: Unit-count violation -> false
+    {
+        Board b = bug_board;
+        uint16_t row_placed = 0;
+        for (uint8_t c : ROWS[ROW[biv_3row]]) {
+            if (b.values[c] != 0) row_placed |= BIT[b.values[c]];
+        }
+        const uint8_t drop_d = lsb_digit(b.cands[biv_3row]);
+        uint8_t alt_d = 0;
+        for (uint8_t d = 1; d <= 9; ++d) {
+            if ((row_placed & BIT[d]) == 0 && (b.cands[biv_3row] & BIT[d]) == 0) {
+                alt_d = d;
+                break;
+            }
+        }
+        CHECK(alt_d != 0);
+        b.cands[biv_3row] = static_cast<uint16_t>((b.cands[biv_3row] ^ BIT[drop_d]) | BIT[alt_d]);
+        CHECK(!find_bug_plus_one(b, s, &detail));
+    }
+    // Neg 6: Placed-digit collision in trivalue cell p -> false
+    {
+        Board b = bug_board;
+        uint8_t placed_d = 0;
+        for (uint8_t c : ROWS[ROW[p]]) {
+            if (b.values[c] != 0) {
+                placed_d = b.values[c];
+                break;
+            }
+        }
+        CHECK(placed_d != 0);
+        b.cands[p] = static_cast<uint16_t>((b.cands[p] ^ BIT[9]) | BIT[placed_d]);
+        CHECK(!find_bug_plus_one(b, s, &detail));
+    }
+    // Neg 7: Duplicate placed digit guard -> false
+    {
+        Board b = bug_board;
+        uint8_t first_filled = kCells;
+        uint8_t second_filled = kCells;
+        for (uint8_t c : ROWS[0]) {
+            if (b.values[c] != 0) {
+                if (first_filled == kCells) first_filled = c;
+                else {
+                    second_filled = c;
+                    break;
+                }
+            }
+        }
+        CHECK(second_filled < kCells);
+        b.values[second_filled] = b.values[first_filled];
+        b.cands[second_filled] = BIT[b.values[first_filled]];
+        CHECK(!find_bug_plus_one(b, s, &detail));
+    }
+
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -1256,6 +1433,7 @@ int main() {
     if (test_tier4_als_and_sdc() != 0) return 1;
     if (test_tier4_lazy_and_multithread() != 0) return 1;
     if (test_audit_regressions() != 0) return 1;
+    if (test_bug_plus_one() != 0) return 1;
     std::cout << "test_techniques: ALL PASS\n";
     return 0;
 }

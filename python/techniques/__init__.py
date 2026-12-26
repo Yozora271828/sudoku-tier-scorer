@@ -15,6 +15,7 @@ from techniques.tier2 import (
 )
 from techniques.tier3 import (
     TIER3_DETECTORS,
+    find_bug_plus_one,
     find_empty_rectangle,
     find_finned_swordfish,
     find_finned_x_wing,
@@ -61,6 +62,7 @@ __all__ = [
     "find_finned_x_wing",
     "find_finned_swordfish",
     "find_jellyfish",
+    "find_bug_plus_one",
     "find_unique_rectangle",
     "find_wxyz_wing",
     "find_naked_quad",

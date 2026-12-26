@@ -152,10 +152,19 @@ def test_invalid_puzzle_normal_vs_oracle() -> None:
 
 
 def test_allow_uniqueness_flag_disables_ur() -> None:
-    from techniques.tier3 import find_unique_rectangle, tier3_detectors
+    from techniques.tier3 import (
+        find_bug_plus_one,
+        find_unique_rectangle,
+        tier3_detectors,
+    )
 
-    assert find_unique_rectangle in tier3_detectors(ScorerConfig(allow_uniqueness=True))
-    assert find_unique_rectangle not in tier3_detectors(ScorerConfig(allow_uniqueness=False))
+    dets_on = tier3_detectors(ScorerConfig(allow_uniqueness=True))
+    dets_off = tier3_detectors(ScorerConfig(allow_uniqueness=False))
+    assert find_bug_plus_one in dets_on
+    assert find_unique_rectangle in dets_on
+    assert dets_on.index(find_bug_plus_one) + 1 == dets_on.index(find_unique_rectangle)
+    assert find_bug_plus_one not in dets_off
+    assert find_unique_rectangle not in dets_off
 
 
 def test_slow_path_tier4_placement_accounting(monkeypatch: pytest.MonkeyPatch) -> None:

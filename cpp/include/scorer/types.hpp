@@ -29,7 +29,7 @@ enum class Tech : uint8_t {
     HIDDEN_TRIPLE = 8,
 
     // Tier 3: Fixed Cross-Unit Patterns
-    UNIQUE_RECTANGLE = 9,  // UR Types 1-6, Hidden UR & 6-Cell Unique Loop
+    UNIQUE_RECTANGLE = 9,  // BUG+1, UR Types 1-6, Hidden UR & 6-Cell Unique Loop
     NAKED_QUAD = 10,
     HIDDEN_QUAD = 11,
     SKYSCRAPER = 12,

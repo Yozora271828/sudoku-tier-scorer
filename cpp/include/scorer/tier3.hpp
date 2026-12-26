@@ -18,6 +18,7 @@ bool find_swordfish(const Board& board, Step& out, std::string* detail = nullptr
 bool find_finned_x_wing(const Board& board, Step& out, std::string* detail = nullptr);
 bool find_finned_swordfish(const Board& board, Step& out, std::string* detail = nullptr);
 bool find_jellyfish(const Board& board, Step& out, std::string* detail = nullptr);
+bool find_bug_plus_one(const Board& board, Step& out, std::string* detail = nullptr);
 bool find_unique_rectangle(const Board& board, Step& out, std::string* detail = nullptr);
 bool find_wxyz_wing(const Board& board, Step& out, std::string* detail = nullptr);
 bool find_naked_quad(const Board& board, Step& out, std::string* detail = nullptr);

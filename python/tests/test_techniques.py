@@ -11,6 +11,7 @@ from techniques.tier2 import (
     find_pointing,
 )
 from techniques.tier3 import (
+    find_bug_plus_one,
     find_empty_rectangle,
     find_finned_swordfish,
     find_finned_x_wing,
@@ -2186,3 +2187,141 @@ def test_cnl_simple_ring_revisit_and_non_simple_parent_recovery() -> None:
     ring_path, ring_elims = res2
     assert ring_path == [n0, n1, n2, n3, n4, n5]
     assert ring_elims == ((6, 1), (7, 1))
+
+
+def test_bug_plus_one_positive_negatives_and_scorer_integration() -> None:
+    from board import solve_unique
+    from defs import ScorerConfig
+    from scorer import score_puzzle
+    from sdkb_io import parse_grid_str
+
+    # Genuine 17-clue puzzle reaching a textbook BUG+1 endgame at r7c4=9
+    grid = parse_grid_str(
+        "000406000"
+        "050000003"
+        "000120000"
+        "200000000"
+        "004000000"
+        "000095007"
+        "000000200"
+        "001300400"
+        "070008000"
+    )
+    sol = solve_unique(grid)
+    assert sol is not None
+
+    # 1. End-to-end scorer integration (allow_uniqueness=True vs False)
+    res_on = score_puzzle(
+        grid,
+        ScorerConfig(allow_uniqueness=True, debug_verify_with_oracle=True, record_trace=True),
+    )
+    assert res_on.solved is True
+    assert res_on.base_tier == 3
+    assert res_on.final_tier == 3
+    assert res_on.stalls == (0, 0, 6, 1, 0, 0)
+    assert res_on.elim_steps == sum(res_on.stalls[2:5])
+    assert res_on.total_steps == res_on.fill_steps + res_on.elim_steps
+    assert res_on.technique_mask & (1 << Tech.UNIQUE_RECTANGLE)
+    assert res_on.trace is not None
+    bug_indices = [i for i, s in enumerate(res_on.trace) if s.detail.startswith("BUG+1")]
+    assert len(bug_indices) == 1
+    bug_idx = bug_indices[0]
+    bug_step_trace = res_on.trace[bug_idx]
+    assert bug_step_trace.tech == Tech.UNIQUE_RECTANGLE
+    assert bug_step_trace.tier == 3
+    assert bug_step_trace.placements == ((_rc(6, 3), 9),)
+    assert bug_step_trace.eliminations == ()
+    assert bug_step_trace.detail == "BUG+1 r7c4=9"
+    assert sol[_rc(6, 3)] == 9
+
+    res_off = score_puzzle(
+        grid,
+        ScorerConfig(allow_uniqueness=False, debug_verify_with_oracle=True, record_trace=True),
+    )
+    assert res_off.solved is True
+    assert res_off.base_tier == 4
+    assert res_off.final_tier == 4
+    assert (res_off.technique_mask & (1 << Tech.UNIQUE_RECTANGLE)) == 0
+    assert res_off.trace is not None
+    assert all(not s.detail.startswith("BUG+1") for s in res_off.trace)
+
+    # 2. Replay up to the exact BUG+1 board state for direct positive & negative tests
+    bug_board = Board.from_grid(grid)
+    for st in res_on.trace[:bug_idx]:
+        for c, d in st.placements:
+            assert bug_board.place(c, d)
+        for c, d in st.eliminations:
+            bug_board.eliminate(c, d)
+
+    p = _rc(6, 3)
+    direct = find_bug_plus_one(bug_board)
+    assert direct is not None
+    assert direct.tech == Tech.UNIQUE_RECTANGLE
+    assert direct.tier == 3
+    assert direct.placements == ((p, 9),)
+    assert direct.eliminations == ()
+    assert direct.detail == "BUG+1 r7c4=9"
+
+    base_vals = list(bug_board.values)
+    base_cands = list(bug_board.cands)
+    other_biv = next(c for c in range(81) if base_vals[c] == 0 and c != p)
+
+    # Neg 1: Pure BUG (0 trivalue cells) -> None
+    c_pure = list(base_cands)
+    c_pure[p] &= ALL ^ BIT[9]
+    assert find_bug_plus_one(Board.from_candidates(base_vals, c_pure)) is None
+
+    # Neg 2: BUG+2 (2 trivalue cells) -> None
+    c_bug2 = list(base_cands)
+    extra_d = next(d for d in range(1, 10) if not (c_bug2[other_biv] & BIT[d]))
+    c_bug2[other_biv] |= BIT[extra_d]
+    assert find_bug_plus_one(Board.from_candidates(base_vals, c_bug2)) is None
+
+    # Neg 3: Trivalue cell upgraded to 4 candidates -> None
+    c_quad = list(base_cands)
+    extra_p = next(d for d in range(1, 10) if not (c_quad[p] & BIT[d]))
+    c_quad[p] |= BIT[extra_p]
+    assert find_bug_plus_one(Board.from_candidates(base_vals, c_quad)) is None
+
+    # Neg 4: Naked Single present (1-candidate empty cell) -> None
+    c_ns = list(base_cands)
+    c_ns[other_biv] &= c_ns[other_biv] - 1
+    assert find_bug_plus_one(Board.from_candidates(base_vals, c_ns)) is None
+
+    # Neg 5: Unit-count violation (swap one digit in a bivalue cell -> count 1 / count 3) -> None
+    c_uviol = list(base_cands)
+    # Pick a bivalue cell in a row with >=3 unplaced digits so an alternate unplaced digit exists
+    biv_uviol = next(
+        c
+        for c in range(81)
+        if base_vals[c] == 0
+        and c != p
+        and sum(1 for rc in ROWS[c // 9] if base_vals[rc] == 0) >= 3
+    )
+    biv_digits = [d for d in range(1, 10) if c_uviol[biv_uviol] & BIT[d]]
+    row_placed = 0
+    for c in ROWS[biv_uviol // 9]:
+        if base_vals[c] != 0:
+            row_placed |= BIT[base_vals[c]]
+    alt_d = next(
+        d
+        for d in range(1, 10)
+        if not (row_placed & BIT[d]) and not (c_uviol[biv_uviol] & BIT[d])
+    )
+    c_uviol[biv_uviol] = (c_uviol[biv_uviol] ^ BIT[biv_digits[0]]) | BIT[alt_d]
+    assert find_bug_plus_one(Board.from_candidates(base_vals, c_uviol)) is None
+
+    # Neg 6: Candidate in trivalue cell p collides with a placed digit in ROW[p] -> None
+    c_mis = list(base_cands)
+    placed_in_p_row = next(base_vals[c] for c in ROWS[p // 9] if base_vals[c] != 0)
+    c_mis[p] = (c_mis[p] ^ BIT[9]) | BIT[placed_in_p_row]
+    assert find_bug_plus_one(Board.from_candidates(base_vals, c_mis)) is None
+
+    # Neg 7: Duplicate placed digit guard in a unit -> None
+    v_dup = list(base_vals)
+    c_dup = list(base_cands)
+    filled_in_r0 = [c for c in ROWS[0] if v_dup[c] != 0]
+    assert len(filled_in_r0) >= 2
+    v_dup[filled_in_r0[1]] = v_dup[filled_in_r0[0]]
+    c_dup[filled_in_r0[1]] = BIT[v_dup[filled_in_r0[0]]]
+    assert find_bug_plus_one(Board.from_candidates(v_dup, c_dup)) is None
